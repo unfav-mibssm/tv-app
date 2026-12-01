@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Dark Slate Background -->
+    <path
+        android:fillColor="#0B0F19"
+        android:pathData="M0,0h108v108h-108z" />
+
+    <!-- Outer Cyan Glow Border -->
+    <path
+        android:fillColor="#1E293B"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="4"
+        android:pathData="M22,26 L86,26 Q92,26 92,32 L92,72 Q92,78 86,78 L22,78 Q16,78 16,72 L16,32 Q16,26 22,26 Z" />
+
+    <!-- Play Triangle inside TV -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M46,40 L70,52 L46,64 Z" />
+
+    <!-- TV Stand Base -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M38,84 L70,84 L74,89 L34,89 Z" />
+</vector>
