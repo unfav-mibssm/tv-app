@@ -4,7 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -14,6 +17,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -51,21 +55,27 @@ public class MainActivity extends Activity {
 
     private LinearLayout homeLayout;
     private FrameLayout playerLayout;
-    private LinearLayout osdOverlay;
+    private FrameLayout osdOverlay;
     private VLCVideoLayout videoLayout;
     private ListView listView;
     private TextView emptyHint;
 
     private TextView nowPlayingTitle;
-    private TextView timeText;
+    private TextView nowPlayingBadge;
+    private TextView timeCurrent;
+    private TextView timeTotal;
+    private TextView centerToast;
     private SeekBar seekBar;
     private Button btnPlayPause;
     private Button btnAudio;
+    private Button btnSub;
+    private Button btnBack;
 
     private LibVLC libVLC;
     private MediaPlayer mediaPlayer;
     private final List<VideoItem> videoItems = new ArrayList<>();
     private VideoAdapter adapter;
+    private int selectedIndex = 0;
 
     private boolean isOsdVisible = false;
     private boolean isSeeking = false;
@@ -75,7 +85,8 @@ public class MainActivity extends Activity {
         long timestamp;
     }
 
-    private final Runnable hideOsdRunnable = () -> hideOsd();
+    private final Runnable hideOsdRunnable = this::hideOsd;
+    private final Runnable hideToastRunnable = () -> centerToast.setVisibility(View.GONE);
 
     private final Runnable progressRunnable = new Runnable() {
         @Override
@@ -86,11 +97,12 @@ public class MainActivity extends Activity {
                 if (length > 0 && !isSeeking) {
                     int progress = (int) ((time * 1000L) / length);
                     seekBar.setProgress(progress);
-                    timeText.setText(formatDuration(time) + " / " + formatDuration(length));
+                    timeCurrent.setText(formatDuration(time));
+                    timeTotal.setText(formatDuration(length));
                 }
-                btnPlayPause.setText(mediaPlayer.isPlaying() ? "Pause" : "Play");
+                btnPlayPause.setText(mediaPlayer.isPlaying() ? "❚❚   Pause" : "▶   Play");
             }
-            handler.postDelayed(this, 500);
+            handler.postDelayed(this, 350);
         }
     };
 
@@ -100,91 +112,132 @@ public class MainActivity extends Activity {
         pairingCode = String.valueOf(1000 + new Random().nextInt(9000));
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#0B0F19"));
+        root.setBackgroundColor(Color.parseColor("#060911"));
 
-        // ================= HOME SCREEN (Matches tv.html) =================
+        // ================= MODERN HOME SCREEN =================
         homeLayout = new LinearLayout(this);
         homeLayout.setOrientation(LinearLayout.HORIZONTAL);
 
-        // Left Sidebar (34%)
+        // Left Panel: Modern Pairing Card (34%)
         LinearLayout sidebar = new LinearLayout(this);
         sidebar.setOrientation(LinearLayout.VERTICAL);
         sidebar.setGravity(Gravity.CENTER);
-        sidebar.setBackgroundColor(Color.parseColor("#111827"));
-        sidebar.setPadding(36, 36, 36, 36);
+        sidebar.setBackgroundColor(Color.parseColor("#0B111E"));
+        sidebar.setPadding(38, 38, 38, 38);
 
-        TextView appTitle = new TextView(this);
-        appTitle.setText("TV CAST");
-        appTitle.setTextColor(Color.parseColor("#38BDF8"));
-        appTitle.setTextSize(26);
-        appTitle.setTypeface(null, Typeface.BOLD);
-        appTitle.setGravity(Gravity.CENTER);
+        TextView badgeApp = new TextView(this);
+        badgeApp.setText("●  TV CAST");
+        badgeApp.setTextColor(Color.parseColor("#38BDF8"));
+        badgeApp.setTextSize(14);
+        badgeApp.setTypeface(null, Typeface.BOLD);
+        badgeApp.setPadding(22, 8, 22, 8);
+        badgeApp.setBackground(makeBoxDrawable("#112036", "#1E3A5F", 50, 2));
 
         TextView hint = new TextView(this);
-        hint.setText("Open on your phone:\nunfav-mibssm.github.io/tv");
+        hint.setText("Send links from your phone");
         hint.setTextColor(Color.parseColor("#94A3B8"));
-        hint.setTextSize(16);
+        hint.setTextSize(15);
         hint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(-2, -2);
-        hintParams.setMargins(0, 16, 0, 24);
-        hint.setLayoutParams(hintParams);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-2, -2);
+        hintLp.setMargins(0, 26, 0, 6);
+        hint.setLayoutParams(hintLp);
+
+        TextView urlText = new TextView(this);
+        urlText.setText("unfav-mibssm.github.io/tv");
+        urlText.setTextColor(Color.WHITE);
+        urlText.setTextSize(18);
+        urlText.setTypeface(null, Typeface.BOLD);
+        urlText.setGravity(Gravity.CENTER);
 
         TextView codeView = new TextView(this);
         codeView.setText(pairingCode);
         codeView.setTextColor(Color.parseColor("#38BDF8"));
-        codeView.setTextSize(54);
+        codeView.setTextSize(56);
         codeView.setTypeface(null, Typeface.BOLD);
-        codeView.setBackground(makeBoxDrawable("#1E293B", "#334155", 20));
-        codeView.setPadding(44, 20, 44, 20);
+        codeView.setBackground(makeBoxDrawable("#0F172A", "#38BDF8", 24, 3));
+        codeView.setPadding(46, 20, 46, 20);
+        LinearLayout.LayoutParams codeLp = new LinearLayout.LayoutParams(-2, -2);
+        codeLp.setMargins(0, 26, 0, 26);
+        codeView.setLayoutParams(codeLp);
 
         TextView subHint = new TextView(this);
-        subHint.setText("Enter this 4-digit code on your phone to send videos & subtitles.");
+        subHint.setText("▲ ▼ Select video   •   ENTER Play");
         subHint.setTextColor(Color.parseColor("#64748B"));
-        subHint.setTextSize(14);
+        subHint.setTextSize(13);
         subHint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-2, -2);
-        subParams.setMargins(0, 24, 0, 0);
-        subHint.setLayoutParams(subParams);
 
-        sidebar.addView(appTitle);
+        sidebar.addView(badgeApp);
         sidebar.addView(hint);
+        sidebar.addView(urlText);
         sidebar.addView(codeView);
         sidebar.addView(subHint);
 
-        // Right Inbox (66%)
+        // Right Panel: Inbox Queue (66%)
         LinearLayout inbox = new LinearLayout(this);
         inbox.setOrientation(LinearLayout.VERTICAL);
-        inbox.setPadding(40, 36, 40, 36);
+        inbox.setPadding(42, 36, 42, 36);
+
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hrLp = new LinearLayout.LayoutParams(-1, -2);
+        hrLp.setMargins(0, 0, 0, 22);
+        headerRow.setLayoutParams(hrLp);
 
         TextView header = new TextView(this);
         header.setText("Recent Videos");
-        header.setTextColor(Color.parseColor("#F8FAFC"));
-        header.setTextSize(26);
+        header.setTextColor(Color.WHITE);
+        header.setTextSize(28);
         header.setTypeface(null, Typeface.BOLD);
-        LinearLayout.LayoutParams headerParams = new LinearLayout.LayoutParams(-2, -2);
-        headerParams.setMargins(0, 0, 0, 20);
-        header.setLayoutParams(headerParams);
-        inbox.addView(header);
+
+        TextView subHeader = new TextView(this);
+        subHeader.setText("Newest First");
+        subHeader.setTextColor(Color.parseColor("#38BDF8"));
+        subHeader.setTextSize(14);
+        subHeader.setGravity(Gravity.END);
+
+        headerRow.addView(header, new LinearLayout.LayoutParams(0, -2, 1f));
+        headerRow.addView(subHeader);
+        inbox.addView(headerRow);
 
         emptyHint = new TextView(this);
         emptyHint.setText("Waiting for videos from your phone...");
         emptyHint.setTextColor(Color.parseColor("#64748B"));
         emptyHint.setTextSize(18);
+        emptyHint.setPadding(0, 40, 0, 0);
         inbox.addView(emptyHint);
 
         listView = new ListView(this);
         listView.setDivider(null);
         listView.setDividerHeight(14);
+        listView.setItemsCanFocus(false);
+        listView.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
         listView.setSelector(android.R.color.transparent);
         adapter = new VideoAdapter();
         listView.setAdapter(adapter);
-        listView.setOnItemClickListener((p, v, pos, id) -> playVideo(videoItems.get(pos)));
+
+        listView.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                selectedIndex = pos;
+                adapter.notifyDataSetChanged();
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
+
+        listView.setOnItemClickListener((p, v, pos, id) -> {
+            selectedIndex = pos;
+            adapter.notifyDataSetChanged();
+            playVideo(videoItems.get(pos));
+        });
+
         inbox.addView(listView, new LinearLayout.LayoutParams(-1, -1));
 
         homeLayout.addView(sidebar, new LinearLayout.LayoutParams(0, -1, 0.34f));
         homeLayout.addView(inbox, new LinearLayout.LayoutParams(0, -1, 0.66f));
 
-        // ================= VLC-STYLE FULLSCREEN PLAYER =================
+        // ================= MODERN VLC-STYLE PLAYER =================
         playerLayout = new FrameLayout(this);
         playerLayout.setBackgroundColor(Color.BLACK);
         playerLayout.setVisibility(View.GONE);
@@ -193,58 +246,115 @@ public class MainActivity extends Activity {
         videoLayout.setOnClickListener(v -> toggleOsd());
         playerLayout.addView(videoLayout, new FrameLayout.LayoutParams(-1, -1));
 
-        // VLC Auto-Hiding OSD Overlay (Top + Bottom Bars)
-        osdOverlay = new LinearLayout(this);
-        osdOverlay.setOrientation(LinearLayout.VERTICAL);
+        // Floating Center Action Toast (shows "-10s", "+10s", "Pause", "+2:00")
+        centerToast = new TextView(this);
+        centerToast.setTextColor(Color.WHITE);
+        centerToast.setTextSize(26);
+        centerToast.setTypeface(null, Typeface.BOLD);
+        centerToast.setPadding(38, 18, 38, 18);
+        centerToast.setBackground(makeBoxDrawable("#CC0B111E", "#38BDF8", 50, 3));
+        centerToast.setVisibility(View.GONE);
+        FrameLayout.LayoutParams toastLp = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
+        playerLayout.addView(centerToast, toastLp);
+
+        // Full OSD Overlay (Top Gradient + Bottom Floating Glass Card)
+        osdOverlay = new FrameLayout(this);
         osdOverlay.setVisibility(View.GONE);
 
-        // Top Bar: Video Title + Audio / Subtitles / Back
+        // Top Gradient Header
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(Color.parseColor("#CC0F172A"));
-        topBar.setPadding(28, 18, 28, 18);
+        topBar.setBackground(makeGradient(Color.parseColor("#E6060911"), Color.TRANSPARENT));
+        topBar.setPadding(40, 28, 40, 44);
+
+        LinearLayout titleGroup = new LinearLayout(this);
+        titleGroup.setOrientation(LinearLayout.VERTICAL);
 
         nowPlayingTitle = new TextView(this);
         nowPlayingTitle.setText("Video Title");
         nowPlayingTitle.setTextColor(Color.WHITE);
-        nowPlayingTitle.setTextSize(20);
+        nowPlayingTitle.setTextSize(24);
         nowPlayingTitle.setTypeface(null, Typeface.BOLD);
         nowPlayingTitle.setSingleLine(true);
-        topBar.addView(nowPlayingTitle, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        btnAudio = makeVlcButton("Audio (Red)");
-        btnAudio.setOnClickListener(v -> { resetOsdTimer(); showTrackDialog(true); });
+        nowPlayingBadge = new TextView(this);
+        nowPlayingBadge.setText("VLC Hardware Engine  •  Press ▲▼ to select Timeline or Controls");
+        nowPlayingBadge.setTextColor(Color.parseColor("#38BDF8"));
+        nowPlayingBadge.setTextSize(13);
 
-        Button btnSub = makeVlcButton("Subtitles (Green)");
-        btnSub.setOnClickListener(v -> { resetOsdTimer(); showTrackDialog(false); });
+        titleGroup.addView(nowPlayingTitle);
+        titleGroup.addView(nowPlayingBadge);
+        topBar.addView(titleGroup, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        Button btnBack = makeVlcButton("Exit");
+        btnBack = makeModernPillButton("✕   Exit");
         btnBack.setOnClickListener(v -> stopPlayback());
-
-        topBar.addView(btnAudio);
-        topBar.addView(btnSub);
         topBar.addView(btnBack);
 
-        // Middle Spacer (transparent video area)
-        View middleSpacer = new View(this);
-        middleSpacer.setOnClickListener(v -> hideOsd());
+        // Bottom Floating Modern Glass Control Dock
+        LinearLayout bottomDock = new LinearLayout(this);
+        bottomDock.setOrientation(LinearLayout.VERTICAL);
+        bottomDock.setBackground(makeBoxDrawable("#E00B111E", "#263349", 24, 2));
+        bottomDock.setPadding(32, 22, 32, 22);
+        FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        dockLp.setMargins(36, 0, 36, 28);
+        bottomDock.setLayoutParams(dockLp);
 
-        // Bottom VLC Bar: SeekBar + Time + Rewind / Play-Pause / Forward
-        LinearLayout bottomBar = new LinearLayout(this);
-        bottomBar.setOrientation(LinearLayout.VERTICAL);
-        bottomBar.setBackgroundColor(Color.parseColor("#CC0F172A"));
-        bottomBar.setPadding(28, 14, 28, 20);
+        // Row 1: Focusable Timeline Progress Bar + Timestamps
+        LinearLayout seekRow = new LinearLayout(this);
+        seekRow.setOrientation(LinearLayout.HORIZONTAL);
+        seekRow.setGravity(Gravity.CENTER_VERTICAL);
+        seekRow.setPadding(8, 6, 8, 6);
+
+        timeCurrent = new TextView(this);
+        timeCurrent.setText("00:00");
+        timeCurrent.setTextColor(Color.parseColor("#38BDF8"));
+        timeCurrent.setTextSize(16);
+        timeCurrent.setTypeface(null, Typeface.BOLD);
 
         seekBar = new SeekBar(this);
         seekBar.setMax(1000);
-        seekBar.setFocusable(false);
+        seekBar.setFocusable(true);
+        seekBar.setFocusableInTouchMode(true);
+        styleModernSeekBar(seekBar, false);
+
+        // Highlight the timeline clearly when remote focuses on it
+        seekBar.setOnFocusChangeListener((v, hasFocus) -> {
+            styleModernSeekBar(seekBar, hasFocus);
+            if (hasFocus) {
+                showCenterToast("Timeline Selected: ◀ ▶ Scrub Minutes");
+                resetOsdTimer();
+            }
+        });
+
+        // Handle Left/Right scrubbing when Progress Bar is selected
+        seekBar.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                    scrubMinutes(-2);
+                    resetOsdTimer();
+                    return true;
+                }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    scrubMinutes(2);
+                    resetOsdTimer();
+                    return true;
+                }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                    togglePlayPause();
+                    resetOsdTimer();
+                    return true;
+                }
+            }
+            return false;
+        });
+
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
                 if (fromUser && mediaPlayer.getLength() > 0) {
                     long target = (mediaPlayer.getLength() * progress) / 1000L;
-                    timeText.setText(formatDuration(target) + " / " + formatDuration(mediaPlayer.getLength()));
+                    timeCurrent.setText(formatDuration(target));
                 }
             }
             @Override
@@ -258,38 +368,54 @@ public class MainActivity extends Activity {
                 resetOsdTimer();
             }
         });
-        bottomBar.addView(seekBar, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout transportRow = new LinearLayout(this);
-        transportRow.setOrientation(LinearLayout.HORIZONTAL);
-        transportRow.setGravity(Gravity.CENTER_VERTICAL);
-        transportRow.setPadding(0, 10, 0, 0);
+        timeTotal = new TextView(this);
+        timeTotal.setText("00:00");
+        timeTotal.setTextColor(Color.parseColor("#94A3B8"));
+        timeTotal.setTextSize(16);
 
-        Button btnRew = makeVlcButton("<< -10s");
-        btnRew.setOnClickListener(v -> { skipSeconds(-10); resetOsdTimer(); });
+        seekRow.addView(timeCurrent);
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        sbLp.setMargins(20, 0, 20, 0);
+        seekRow.addView(seekBar, sbLp);
+        seekRow.addView(timeTotal);
 
-        btnPlayPause = makeVlcButton("Pause");
+        bottomDock.addView(seekRow);
+
+        // Row 2: Clean Control Buttons
+        LinearLayout controlsRow = new LinearLayout(this);
+        controlsRow.setOrientation(LinearLayout.HORIZONTAL);
+        controlsRow.setGravity(Gravity.CENTER_VERTICAL);
+        controlsRow.setPadding(0, 14, 0, 0);
+
+        btnPlayPause = makeModernPillButton("❚❚   Pause");
         btnPlayPause.setOnClickListener(v -> { togglePlayPause(); resetOsdTimer(); });
 
-        Button btnFwd = makeVlcButton("+10s >>");
+        Button btnRew = makeModernPillButton("↺   -10s");
+        btnRew.setOnClickListener(v -> { skipSeconds(-10); resetOsdTimer(); });
+
+        Button btnFwd = makeModernPillButton("+10s   ↻");
         btnFwd.setOnClickListener(v -> { skipSeconds(10); resetOsdTimer(); });
 
-        timeText = new TextView(this);
-        timeText.setText("00:00 / 00:00");
-        timeText.setTextColor(Color.parseColor("#E2E8F0"));
-        timeText.setTextSize(16);
-        timeText.setGravity(Gravity.END);
+        View spacer = new View(this);
 
-        transportRow.addView(btnRew);
-        transportRow.addView(btnPlayPause);
-        transportRow.addView(btnFwd);
-        transportRow.addView(timeText, new LinearLayout.LayoutParams(0, -2, 1f));
+        btnAudio = makeModernPillButton("♫   Audio");
+        btnAudio.setOnClickListener(v -> { resetOsdTimer(); showTrackDialog(true); });
 
-        bottomBar.addView(transportRow);
+        btnSub = makeModernPillButton("CC   Subtitles");
+        btnSub.setOnClickListener(v -> { resetOsdTimer(); showTrackDialog(false); });
 
-        osdOverlay.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
-        osdOverlay.addView(middleSpacer, new LinearLayout.LayoutParams(-1, 0, 1f));
-        osdOverlay.addView(bottomBar, new LinearLayout.LayoutParams(-1, -2));
+        controlsRow.addView(btnPlayPause);
+        controlsRow.addView(btnRew);
+        controlsRow.addView(btnFwd);
+        controlsRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        controlsRow.addView(btnAudio);
+        controlsRow.addView(btnSub);
+
+        bottomDock.addView(controlsRow);
+
+        osdOverlay.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        osdOverlay.addView(bottomDock);
 
         playerLayout.addView(osdOverlay, new FrameLayout.LayoutParams(-1, -1));
 
@@ -297,10 +423,12 @@ public class MainActivity extends Activity {
         root.addView(playerLayout, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
 
-        // Init LibVLC with Software HEVC/x265 support
+        // Init LibVLC with official MediaCodec HW acceleration for smooth 1080p x265
         ArrayList<String> options = new ArrayList<>();
         options.add("--network-caching=2500");
-        options.add("--avcodec-hw=none");
+        options.add("--codec=mediacodec_ndk,mediacodec_jni,all");
+        options.add("--vout=android-display");
+        options.add("--no-mediacodec-dr");
         libVLC = new LibVLC(this, options);
         mediaPlayer = new MediaPlayer(libVLC);
         mediaPlayer.attachViews(videoLayout, null, false, false);
@@ -309,34 +437,64 @@ public class MainActivity extends Activity {
         handler.post(progressRunnable);
     }
 
-    private Button makeVlcButton(String label) {
+    private void styleModernSeekBar(SeekBar sb, boolean focused) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(focused ? Color.parseColor("#475569") : Color.parseColor("#1E293B"));
+        bg.setCornerRadius(12);
+        if (focused) bg.setStroke(2, Color.parseColor("#38BDF8"));
+
+        GradientDrawable prog = new GradientDrawable();
+        prog.setColor(focused ? Color.parseColor("#7DD3FC") : Color.parseColor("#38BDF8"));
+        prog.setCornerRadius(12);
+        ClipDrawable clip = new ClipDrawable(prog, Gravity.LEFT, ClipDrawable.HORIZONTAL);
+
+        LayerDrawable layer = new LayerDrawable(new Drawable[]{bg, clip});
+        layer.setId(0, android.R.id.background);
+        layer.setId(1, android.R.id.progress);
+        sb.setProgressDrawable(layer);
+
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        int size = focused ? 32 : 22;
+        thumb.setSize(size, size);
+        thumb.setColor(focused ? Color.parseColor("#38BDF8") : Color.WHITE);
+        thumb.setStroke(4, Color.WHITE);
+        sb.setThumb(thumb);
+    }
+
+    private GradientDrawable makeGradient(int topColor, int bottomColor) {
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{topColor, bottomColor});
+    }
+
+    private Button makeModernPillButton(String label) {
         Button btn = new Button(this);
         btn.setText(label);
         btn.setTextColor(Color.WHITE);
         btn.setTextSize(14);
+        btn.setTypeface(null, Typeface.BOLD);
         btn.setAllCaps(false);
-        btn.setPadding(22, 10, 22, 10);
+        btn.setPadding(26, 12, 26, 12);
         btn.setFocusable(true);
-        btn.setBackground(makeFocusableButtonDrawable());
+        btn.setBackground(makePillDrawable());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.setMargins(8, 0, 8, 0);
         btn.setLayoutParams(lp);
         return btn;
     }
 
-    private GradientDrawable makeBoxDrawable(String fillHex, String strokeHex, int radius) {
+    private GradientDrawable makeBoxDrawable(String fillHex, String strokeHex, int radius, int strokeWidth) {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(Color.parseColor(fillHex));
-        gd.setStroke(3, Color.parseColor(strokeHex));
+        gd.setStroke(strokeWidth, Color.parseColor(strokeHex));
         gd.setCornerRadius(radius);
         return gd;
     }
 
-    private StateListDrawable makeFocusableButtonDrawable() {
+    private StateListDrawable makePillDrawable() {
         StateListDrawable sld = new StateListDrawable();
-        sld.addState(new int[]{android.R.attr.state_focused}, makeBoxDrawable("#0284C7", "#38BDF8", 12));
-        sld.addState(new int[]{android.R.attr.state_pressed}, makeBoxDrawable("#0369A1", "#38BDF8", 12));
-        sld.addState(new int[]{}, makeBoxDrawable("#1E293B", "#475569", 12));
+        sld.addState(new int[]{android.R.attr.state_focused}, makeBoxDrawable("#0284C7", "#7DD3FC", 50, 4));
+        sld.addState(new int[]{android.R.attr.state_pressed}, makeBoxDrawable("#0369A1", "#7DD3FC", 50, 4));
+        sld.addState(new int[]{}, makeBoxDrawable("#162033", "#334155", 50, 2));
         return sld;
     }
 
@@ -348,25 +506,38 @@ public class MainActivity extends Activity {
         @Override
         public View getView(int pos, View convertView, ViewGroup parent) {
             VideoItem item = videoItems.get(pos);
+            boolean isSelected = (pos == selectedIndex);
+
             LinearLayout card = new LinearLayout(MainActivity.this);
             card.setOrientation(LinearLayout.HORIZONTAL);
             card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setPadding(24, 20, 24, 20);
-            card.setBackground(makeFocusableButtonDrawable());
+            card.setPadding(24, 22, 24, 22);
+
+            if (isSelected) {
+                card.setBackground(makeBoxDrawable("#132742", "#38BDF8", 16, 4));
+            } else {
+                card.setBackground(makeBoxDrawable("#0F1626", "#1E293B", 16, 2));
+            }
+
+            View indicator = new View(MainActivity.this);
+            indicator.setBackgroundColor(isSelected ? Color.parseColor("#38BDF8") : Color.TRANSPARENT);
+            LinearLayout.LayoutParams indLp = new LinearLayout.LayoutParams(8, 48);
+            indLp.setMargins(0, 0, 20, 0);
+            card.addView(indicator, indLp);
 
             LinearLayout textCol = new LinearLayout(MainActivity.this);
             textCol.setOrientation(LinearLayout.VERTICAL);
 
             TextView title = new TextView(MainActivity.this);
-            title.setText(item.title);
-            title.setTextColor(Color.WHITE);
+            title.setText((isSelected ? "▶  " : "") + item.title);
+            title.setTextColor(isSelected ? Color.parseColor("#38BDF8") : Color.WHITE);
             title.setTextSize(20);
             title.setTypeface(null, Typeface.BOLD);
 
             String timeStr = new SimpleDateFormat("hh:mm a", Locale.getDefault()).format(new Date(item.timestamp));
             TextView meta = new TextView(MainActivity.this);
             meta.setText("Sent at " + timeStr + "  •  " + item.url);
-            meta.setTextColor(Color.parseColor("#94A3B8"));
+            meta.setTextColor(isSelected ? Color.parseColor("#E2E8F0") : Color.parseColor("#94A3B8"));
             meta.setTextSize(13);
             meta.setSingleLine(true);
 
@@ -376,12 +547,12 @@ public class MainActivity extends Activity {
 
             if (item.srt != null && !item.srt.isEmpty()) {
                 TextView badge = new TextView(MainActivity.this);
-                badge.setText("+ SRT");
-                badge.setTextColor(Color.WHITE);
+                badge.setText("CC / SRT");
+                badge.setTextColor(Color.parseColor("#38BDF8"));
                 badge.setTextSize(12);
                 badge.setTypeface(null, Typeface.BOLD);
-                badge.setPadding(14, 6, 14, 6);
-                badge.setBackground(makeBoxDrawable("#0284C7", "#38BDF8", 8));
+                badge.setPadding(16, 8, 16, 8);
+                badge.setBackground(makeBoxDrawable("#09111E", "#38BDF8", 20, 2));
                 card.addView(badge);
             }
             return card;
@@ -428,10 +599,16 @@ public class MainActivity extends Activity {
                 Collections.sort(fetched, (a, b) -> Long.compare(b.timestamp, a.timestamp));
 
                 handler.post(() -> {
+                    boolean wasEmpty = videoItems.isEmpty();
                     videoItems.clear();
                     videoItems.addAll(fetched);
                     emptyHint.setVisibility(videoItems.isEmpty() ? View.VISIBLE : View.GONE);
+                    if (selectedIndex >= videoItems.size()) selectedIndex = 0;
                     adapter.notifyDataSetChanged();
+                    if (wasEmpty && !videoItems.isEmpty()) {
+                        listView.requestFocus();
+                        listView.setSelection(0);
+                    }
                 });
             } catch (Exception ignored) {}
         }).start();
@@ -442,11 +619,13 @@ public class MainActivity extends Activity {
         playerLayout.setVisibility(View.VISIBLE);
         nowPlayingTitle.setText(item.title);
         seekBar.setProgress(0);
-        timeText.setText("00:00 / 00:00");
+        timeCurrent.setText("00:00");
+        timeTotal.setText("00:00");
 
         Media media = new Media(libVLC, Uri.parse(item.url));
-        // Force software decoding so x265 / HEVC renders video instead of black screen on KitKat
-        media.setHWDecoderEnabled(false, false);
+        media.setHWDecoderEnabled(true, true);
+        media.addOption(":codec=mediacodec_ndk,mediacodec_jni,all");
+        media.addOption(":no-mediacodec-dr");
 
         if (item.srt != null && !item.srt.isEmpty()) {
             try {
@@ -463,6 +642,13 @@ public class MainActivity extends Activity {
         mediaPlayer.play();
 
         showOsd();
+    }
+
+    private void showCenterToast(String msg) {
+        centerToast.setText(msg);
+        centerToast.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(hideToastRunnable);
+        handler.postDelayed(hideToastRunnable, 1400);
     }
 
     private void showOsd() {
@@ -484,16 +670,18 @@ public class MainActivity extends Activity {
 
     private void resetOsdTimer() {
         handler.removeCallbacks(hideOsdRunnable);
-        handler.postDelayed(hideOsdRunnable, 4000);
+        handler.postDelayed(hideOsdRunnable, 4500);
     }
 
     private void togglePlayPause() {
         if (mediaPlayer.isPlaying()) {
             mediaPlayer.pause();
-            btnPlayPause.setText("Play");
+            btnPlayPause.setText("▶   Play");
+            showCenterToast("❚❚  Paused");
         } else {
             mediaPlayer.play();
-            btnPlayPause.setText("Pause");
+            btnPlayPause.setText("❚❚   Pause");
+            showCenterToast("▶  Playing");
         }
     }
 
@@ -504,6 +692,25 @@ public class MainActivity extends Activity {
         if (next < 0) next = 0;
         if (next > length) next = length;
         mediaPlayer.setTime(next);
+        showCenterToast((deltaSec < 0 ? "↺  " : "↻  +") + deltaSec + "s   (" + formatDuration(next) + ")");
+    }
+
+    private void scrubMinutes(int deltaMin) {
+        long length = mediaPlayer.getLength();
+        if (length <= 0) return;
+        // Scrub by 2 minutes (or 5% of video if shorter than 40 mins)
+        long stepMs = Math.max(60_000L, Math.min(deltaMin * 60_000L, length / 20L));
+        if (deltaMin < 0) stepMs = -stepMs;
+
+        long next = mediaPlayer.getTime() + stepMs;
+        if (next < 0) next = 0;
+        if (next > length) next = length;
+        mediaPlayer.setTime(next);
+
+        int progress = (int) ((next * 1000L) / length);
+        seekBar.setProgress(progress);
+        timeCurrent.setText(formatDuration(next));
+        showCenterToast((deltaMin < 0 ? "⏪  " : "⏩  ") + formatDuration(next) + " / " + formatDuration(length));
     }
 
     private String formatDuration(long ms) {
@@ -533,19 +740,42 @@ public class MainActivity extends Activity {
 
     private void stopPlayback() {
         handler.removeCallbacks(hideOsdRunnable);
+        handler.removeCallbacks(hideToastRunnable);
+        centerToast.setVisibility(View.GONE);
         mediaPlayer.stop();
         osdOverlay.setVisibility(View.GONE);
         isOsdVisible = false;
         playerLayout.setVisibility(View.GONE);
         homeLayout.setVisibility(View.VISIBLE);
+        listView.requestFocus();
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (playerLayout.getVisibility() == View.VISIBLE && event.getAction() == KeyEvent.ACTION_DOWN) {
-            int code = event.getKeyCode();
+        int code = event.getKeyCode();
 
-            // Color shortcut keys on your remote: Red = Audio, Green = Subtitles
+        if (homeLayout.getVisibility() == View.VISIBLE && event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (!videoItems.isEmpty()) {
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    selectedIndex = (selectedIndex + 1) % videoItems.size();
+                    listView.setSelection(selectedIndex);
+                    adapter.notifyDataSetChanged();
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                    selectedIndex = (selectedIndex - 1 + videoItems.size()) % videoItems.size();
+                    listView.setSelection(selectedIndex);
+                    adapter.notifyDataSetChanged();
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                    playVideo(videoItems.get(selectedIndex));
+                    return true;
+                }
+            }
+        }
+
+        if (playerLayout.getVisibility() == View.VISIBLE && event.getAction() == KeyEvent.ACTION_DOWN) {
             if (code == KeyEvent.KEYCODE_PROG_RED) {
                 showOsd();
                 showTrackDialog(true);
@@ -556,21 +786,16 @@ public class MainActivity extends Activity {
                 showTrackDialog(false);
                 return true;
             }
-
-            // Dedicated media keys on your remote (PLAY/PAUSE, FR, FF, STOP)
             if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
                 togglePlayPause();
-                showOsd();
                 return true;
             }
             if (code == KeyEvent.KEYCODE_MEDIA_REWIND) {
                 skipSeconds(-10);
-                showOsd();
                 return true;
             }
             if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
                 skipSeconds(10);
-                showOsd();
                 return true;
             }
             if (code == KeyEvent.KEYCODE_MEDIA_STOP) {
@@ -578,22 +803,19 @@ public class MainActivity extends Activity {
                 return true;
             }
 
-            // When VLC controls are hidden:
-            // ENTER = Play/Pause, LEFT = -10s, RIGHT = +10s, UP/DOWN = Show Controls
+            // When player controls are hidden:
+            // Left = -10s, Right = +10s, Enter = Play/Pause, Up/Down = Open Player Dock
             if (!isOsdVisible) {
                 if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
                     togglePlayPause();
-                    showOsd();
                     return true;
                 }
                 if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
                     skipSeconds(-10);
-                    showOsd();
                     return true;
                 }
                 if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
                     skipSeconds(10);
-                    showOsd();
                     return true;
                 }
                 if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_MENU) {
