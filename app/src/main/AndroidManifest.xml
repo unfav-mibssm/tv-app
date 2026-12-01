@@ -6,6 +6,8 @@
 
     <application
         android:label="TV Cast Player"
+        android:icon="@drawable/ic_launcher"
+        android:banner="@drawable/tv_banner"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
         <activity
             android:name=".MainActivity"
