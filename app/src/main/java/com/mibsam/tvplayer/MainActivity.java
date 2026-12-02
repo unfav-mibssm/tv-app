@@ -1,7 +1,6 @@
 package com.mibsam.tvplayer;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
@@ -17,6 +16,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -26,6 +26,7 @@ import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONObject;
@@ -66,13 +67,20 @@ public class MainActivity extends Activity {
     private static final String[] SUB_NAMES = {"Small", "Normal", "Large", "Huge"};
     private static final int[] SUB_VALUES = {21, 16, 13, 10}; // freetype-rel-fontsize (smaller number = bigger text)
     private static final String[] ASPECT_NAMES = {"Default", "16:9", "4:3", "21:9"};
+    private static final String[] ASPECT_LABELS = {"AUTO", "16:9", "4:3", "21:9"};
     private static final String[] ASPECT_VALUES = {null, "16:9", "4:3", "21:9"};
-    private static final String[] ZOOM_NAMES = {"Fit", "Crop", "Stretch", "100%"};
+    private static final String[] ZOOM_NAMES = {"Fit", "Crop (fill screen)", "Stretch", "Original size"};
     private static final MediaPlayer.ScaleType[] ZOOM_VALUES = {
             MediaPlayer.ScaleType.SURFACE_BEST_FIT,
             MediaPlayer.ScaleType.SURFACE_FIT_SCREEN,
             MediaPlayer.ScaleType.SURFACE_FILL,
             MediaPlayer.ScaleType.SURFACE_ORIGINAL};
+    private static final String[] SPEED_NAMES = {"0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x"};
+    private static final float[] SPEED_VALUES = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+
+    interface PickListener {
+        void onPick(int index);
+    }
 
     private String pairingCode;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -91,8 +99,14 @@ public class MainActivity extends Activity {
     private TextView centerToast;
     private TextView bufferText;
     private TimelineView timeline;
-    private IconView btnPlayPause;
-    private TextView chipAudio, chipSub, chipAspect, chipZoom, chipSubSize, chipDecoder;
+    private GlyphButton btnPlayPause;
+    private GlyphButton btnAspect;
+
+    // Popup menu (audio / subtitles / aspect / ...)
+    private LinearLayout menuPanel;
+    private boolean menuVisible = false;
+    private View menuOpener;
+    private final List<View> menuRows = new ArrayList<>();
 
     private LibVLC libVLC;
     private MediaPlayer mediaPlayer;
@@ -102,6 +116,7 @@ public class MainActivity extends Activity {
 
     private boolean isOsdVisible = false;
     private boolean isSeeking = false;
+    private boolean showRemaining = false;
     private long pendingSeekTarget = -1;
     private int tick = 0;
 
@@ -115,6 +130,7 @@ public class MainActivity extends Activity {
     private int subSizeIdx = 1;
     private int aspectIdx = 0;
     private int zoomIdx = 0;
+    private int speedIdx = 2;
 
     static class VideoItem {
         String title, url, srt;
@@ -143,7 +159,6 @@ public class MainActivity extends Activity {
             if (decoderMode != 2 && mediaPlayer.getVideoTracksCount() > 0 && voutCount == 0) {
                 decoderMode = 2;
                 prefs.edit().putInt("decoder", decoderMode).apply();
-                updateChips();
                 showCenterToast("No picture - switched to Software decoder");
                 restartCurrent();
             }
@@ -158,10 +173,9 @@ public class MainActivity extends Activity {
                 long length = mediaPlayer.getLength();
                 if (length > 0 && !isSeeking) {
                     timeline.setProgress((float) time / (float) length);
-                    timeCurrent.setText(formatDuration(time));
-                    timeTotal.setText(formatDuration(length));
+                    updateTimes(time, length);
                 }
-                btnPlayPause.setType(mediaPlayer.isPlaying() ? IconView.PAUSE : IconView.PLAY);
+                btnPlayPause.setType(mediaPlayer.isPlaying() ? GlyphButton.PAUSE : GlyphButton.PLAY);
                 tick++;
                 if (tick % 14 == 0) saveResume();
             }
@@ -169,24 +183,51 @@ public class MainActivity extends Activity {
         }
     };
 
-    // ===================== Small custom views (no font/icon dependency, works on Android 4.4) =====================
+    // ===================== Custom drawn views (no icon assets, works on Android 4.4) =====================
 
-    class IconView extends View {
-        static final int PLAY = 0, PAUSE = 1, REW = 2, FWD = 3;
+    class GlyphButton extends View {
+        static final int BACK = 0, ASPECT = 1, ZOOM = 2, AA = 3, GEAR = 4, AUDIO = 5, CC = 6,
+                REW = 7, FWD = 8, PLAY = 9, PAUSE = 10;
         private int type;
-        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private String label = "";
+        private final boolean round, accent, bare;
+        private final float den;
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint txt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rf = new RectF();
         private final Path path = new Path();
 
-        IconView(Context c, int type) {
+        GlyphButton(Context c, int type, boolean round, boolean accent, boolean bare) {
             super(c);
             this.type = type;
-            setFocusable(true);
-            setClickable(true);
+            this.round = round;
+            this.accent = accent;
+            this.bare = bare;
+            den = c.getResources().getDisplayMetrics().density;
+            line.setStyle(Paint.Style.STROKE);
+            line.setStrokeCap(Paint.Cap.ROUND);
+            line.setStrokeJoin(Paint.Join.ROUND);
+            line.setColor(Color.WHITE);
+            txt.setColor(Color.WHITE);
+            txt.setTextAlign(Paint.Align.CENTER);
+            txt.setTypeface(Typeface.DEFAULT_BOLD);
+            if (!bare) {
+                setFocusable(true);
+                setClickable(true);
+            }
         }
 
         void setType(int t) {
             if (t != type) {
                 type = t;
+                invalidate();
+            }
+        }
+
+        void setLabel(String s) {
+            if (!s.equals(label)) {
+                label = s;
                 invalidate();
             }
         }
@@ -197,49 +238,146 @@ public class MainActivity extends Activity {
             invalidate();
         }
 
+        private void centerText(Canvas c, String s, float x, float cy, float size) {
+            txt.setTextSize(size);
+            Paint.FontMetrics fm = txt.getFontMetrics();
+            c.drawText(s, x, cy - (fm.ascent + fm.descent) / 2f, txt);
+        }
+
         @Override
         protected void onDraw(Canvas c) {
-            float cx = getWidth() / 2f, cy = getHeight() / 2f;
-            float r = Math.min(getWidth(), getHeight()) / 2f;
+            float w = getWidth(), h = getHeight();
+            float cx = w / 2f, cy = h / 2f, m = Math.min(w, h);
             boolean f = isFocused() || isPressed();
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(f ? C_ACCENT : 0x33FFFFFF);
-            c.drawCircle(cx, cy, r, p);
-            p.setColor(Color.WHITE);
-            float s = r * 0.42f;
+
+            if (!bare) {
+                float sw = den * 3f;
+                rf.set(sw / 2, sw / 2, w - sw / 2, h - sw / 2);
+                float rad = round ? m / 2f : m * 0.28f;
+                fill.setStyle(Paint.Style.FILL);
+                fill.setColor(accent ? C_ACCENT : (f ? 0xFF3A2A12 : 0xB0202020));
+                c.drawRoundRect(rf, rad, rad, fill);
+                if (f) {
+                    line.setStrokeWidth(sw);
+                    line.setColor(accent ? Color.WHITE : C_ACCENT);
+                    c.drawRoundRect(rf, rad, rad, line);
+                    line.setColor(Color.WHITE);
+                }
+            }
+
+            float u = m * 0.25f;
+            line.setStrokeWidth(den * 2.2f);
+            line.setColor(Color.WHITE);
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(Color.WHITE);
             path.reset();
+
             switch (type) {
-                case PLAY:
-                    path.moveTo(cx - s * 0.7f, cy - s);
-                    path.lineTo(cx - s * 0.7f, cy + s);
-                    path.lineTo(cx + s, cy);
-                    path.close();
-                    c.drawPath(path, p);
+                case BACK:
+                    c.drawLine(cx + u, cy, cx - u, cy, line);
+                    path.moveTo(cx - u + u * 0.85f, cy - u * 0.85f);
+                    path.lineTo(cx - u, cy);
+                    path.lineTo(cx - u + u * 0.85f, cy + u * 0.85f);
+                    c.drawPath(path, line);
                     break;
-                case PAUSE:
-                    c.drawRect(cx - s * 0.8f, cy - s, cx - s * 0.2f, cy + s, p);
-                    c.drawRect(cx + s * 0.2f, cy - s, cx + s * 0.8f, cy + s, p);
+                case ASPECT:
+                    rf.set(cx - u * 1.6f, cy - u * 1.05f, cx + u * 1.6f, cy + u * 0.95f);
+                    c.drawRoundRect(rf, u * 0.3f, u * 0.3f, line);
+                    c.drawLine(cx - u * 0.6f, cy + u * 1.4f, cx + u * 0.6f, cy + u * 1.4f, line);
+                    centerText(c, label, cx, cy - u * 0.05f, u * 0.85f);
+                    break;
+                case ZOOM:
+                    c.drawCircle(cx - u * 0.25f, cy - u * 0.25f, u * 0.9f, line);
+                    c.drawLine(cx + u * 0.4f, cy + u * 0.4f, cx + u * 1.15f, cy + u * 1.15f, line);
+                    break;
+                case AA:
+                    centerText(c, "Aa", cx, cy, u * 1.9f);
+                    break;
+                case GEAR:
+                    c.drawCircle(cx, cy, u * 0.65f, line);
+                    c.drawCircle(cx, cy, u * 0.25f, line);
+                    line.setStrokeWidth(den * 3.4f);
+                    for (int i = 0; i < 8; i++) {
+                        c.save();
+                        c.rotate(i * 45f, cx, cy);
+                        c.drawLine(cx, cy - u * 0.95f, cx, cy - u * 1.3f, line);
+                        c.restore();
+                    }
+                    break;
+                case AUDIO: {
+                    float hr = u * 0.4f;
+                    float lx = cx - u * 0.75f, ly = cy + u * 0.8f;
+                    float rx = cx + u * 0.7f, ry = cy + u * 0.5f;
+                    c.drawCircle(lx, ly, hr, fill);
+                    c.drawCircle(rx, ry, hr, fill);
+                    c.drawLine(lx + hr * 0.85f, ly, lx + hr * 0.85f, cy - u * 0.95f, line);
+                    c.drawLine(rx + hr * 0.85f, ry, rx + hr * 0.85f, cy - u * 1.25f, line);
+                    line.setStrokeWidth(den * 3.6f);
+                    c.drawLine(lx + hr * 0.85f, cy - u * 0.95f, rx + hr * 0.85f, cy - u * 1.25f, line);
+                    break;
+                }
+                case CC:
+                    rf.set(cx - u * 1.3f, cy - u * 1.0f, cx + u * 1.3f, cy + u * 1.0f);
+                    c.drawRoundRect(rf, u * 0.35f, u * 0.35f, line);
+                    centerText(c, "CC", cx, cy, u * 1.0f);
                     break;
                 case REW:
                     for (int i = 0; i < 2; i++) {
-                        float tip = cx - s + i * s;
+                        float tip = cx - u * 1.1f + i * u * 1.1f;
                         path.moveTo(tip, cy);
-                        path.lineTo(tip + s, cy - s * 0.8f);
-                        path.lineTo(tip + s, cy + s * 0.8f);
+                        path.lineTo(tip + u * 1.1f, cy - u * 0.9f);
+                        path.lineTo(tip + u * 1.1f, cy + u * 0.9f);
                         path.close();
                     }
-                    c.drawPath(path, p);
+                    c.drawPath(path, fill);
                     break;
                 case FWD:
                     for (int i = 0; i < 2; i++) {
-                        float tip = cx + i * s;
+                        float tip = cx + i * u * 1.1f;
                         path.moveTo(tip, cy);
-                        path.lineTo(tip - s, cy - s * 0.8f);
-                        path.lineTo(tip - s, cy + s * 0.8f);
+                        path.lineTo(tip - u * 1.1f, cy - u * 0.9f);
+                        path.lineTo(tip - u * 1.1f, cy + u * 0.9f);
                         path.close();
                     }
-                    c.drawPath(path, p);
+                    c.drawPath(path, fill);
                     break;
+                case PLAY:
+                    path.moveTo(cx - u * 0.7f, cy - u * 1.1f);
+                    path.lineTo(cx - u * 0.7f, cy + u * 1.1f);
+                    path.lineTo(cx + u * 1.1f, cy);
+                    path.close();
+                    c.drawPath(path, fill);
+                    break;
+                case PAUSE:
+                    c.drawRect(cx - u * 0.95f, cy - u * 1.1f, cx - u * 0.3f, cy + u * 1.1f, fill);
+                    c.drawRect(cx + u * 0.3f, cy - u * 1.1f, cx + u * 0.95f, cy + u * 1.1f, fill);
+                    break;
+            }
+        }
+    }
+
+    class RadioDot extends View {
+        private final boolean on;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        RadioDot(Context c, boolean on) {
+            super(c);
+            this.on = on;
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            float r = Math.min(getWidth(), getHeight()) / 2f - dp(2);
+            if (on) {
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(C_ACCENT);
+                c.drawCircle(cx, cy, r, p);
+            } else {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dp(2));
+                p.setColor(0xFF8C7A66);
+                c.drawCircle(cx, cy, r, p);
             }
         }
     }
@@ -269,20 +407,25 @@ public class MainActivity extends Activity {
         @Override
         protected void onDraw(Canvas c) {
             boolean f = isFocused();
-            float h = dp(f ? 8 : 5);
-            float thumbR = dp(f ? 11 : 7);
+            float h = dp(f ? 6 : 4);
+            float thumbR = dp(f ? 10 : 7);
             float cy = getHeight() / 2f;
             float left = thumbR, right = getWidth() - thumbR;
             p.setStyle(Paint.Style.FILL);
-            p.setColor(0x44FFFFFF);
+            p.setColor(0x66FFFFFF);
             rect.set(left, cy - h / 2, right, cy + h / 2);
             c.drawRoundRect(rect, h / 2, h / 2, p);
             float x = left + (right - left) * progress;
             p.setColor(C_ACCENT);
             rect.set(left, cy - h / 2, x, cy + h / 2);
             c.drawRoundRect(rect, h / 2, h / 2, p);
-            p.setColor(f ? Color.WHITE : C_ACCENT);
             c.drawCircle(x, cy, thumbR, p);
+            if (f) {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dp(2));
+                p.setColor(Color.WHITE);
+                c.drawCircle(x, cy, thumbR, p);
+            }
         }
     }
 
@@ -294,6 +437,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("tvcast", MODE_PRIVATE);
         decoderMode = prefs.getInt("decoder", 0);
         subSizeIdx = prefs.getInt("subsize", 1);
+        showRemaining = prefs.getBoolean("remaining", false);
         pairingCode = String.valueOf(1000 + new Random().nextInt(9000));
 
         FrameLayout root = new FrameLayout(this);
@@ -307,7 +451,6 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         // LibVLC: no forced codec / vout options. VLC picks the best decoder itself.
-        // (mediacodec_ndk does not exist on Android 4.4, forcing it caused the black screen.)
         ArrayList<String> options = new ArrayList<>();
         options.add("--network-caching=3000");
         libVLC = new LibVLC(this, options);
@@ -321,7 +464,7 @@ public class MainActivity extends Activity {
             handler.post(() -> onPlayerEvent(type, buf, vouts));
         });
 
-        updateChips();
+        updateGlyphs();
         startPolling();
         handler.post(progressRunnable);
     }
@@ -446,6 +589,12 @@ public class MainActivity extends Activity {
         homeLayout.addView(inbox, new LinearLayout.LayoutParams(0, -1, 0.66f));
     }
 
+    private LinearLayout.LayoutParams btnLp(int wDp, int hDp, int marginDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(wDp), dp(hDp));
+        lp.setMargins(dp(marginDp), 0, dp(marginDp), 0);
+        return lp;
+    }
+
     private void buildPlayer() {
         playerLayout = new FrameLayout(this);
         playerLayout.setBackgroundColor(Color.BLACK);
@@ -473,29 +622,60 @@ public class MainActivity extends Activity {
         bufferText.setBackground(makeBox(0xAA000000, 0x00000000, 20, 0));
         bufferText.setVisibility(View.GONE);
         FrameLayout.LayoutParams bufLp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        bufLp.setMargins(0, dp(90), 0, 0);
+        bufLp.setMargins(0, dp(100), 0, 0);
         playerLayout.addView(bufferText, bufLp);
 
         osdOverlay = new FrameLayout(this);
         osdOverlay.setVisibility(View.GONE);
 
-        // ---- Top bar: title ----
+        // ---------- Top bar: [back] | title ........ [aspect] [zoom] [Aa] [settings] ----------
         LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.VERTICAL);
-        topBar.setBackground(gradient(0xCC000000, 0x00000000));
-        topBar.setPadding(dp(30), dp(18), dp(30), dp(36));
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackground(gradient(0xB0000000, 0x00000000));
+        topBar.setPadding(dp(28), dp(18), dp(28), dp(34));
+
+        GlyphButton btnBack = new GlyphButton(this, GlyphButton.BACK, false, false, false);
+        btnBack.setId(201);
+        btnBack.setOnClickListener(v -> stopPlayback());
+        topBar.addView(btnBack, btnLp(52, 44, 0));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(0x66FFFFFF);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(dp(1), dp(28));
+        divLp.setMargins(dp(16), 0, dp(16), 0);
+        topBar.addView(divider, divLp);
+
         nowPlayingTitle = new TextView(this);
         nowPlayingTitle.setTextColor(Color.WHITE);
         nowPlayingTitle.setTextSize(22);
-        nowPlayingTitle.setTypeface(null, Typeface.BOLD);
         nowPlayingTitle.setSingleLine(true);
-        topBar.addView(nowPlayingTitle);
+        nowPlayingTitle.setEllipsize(TextUtils.TruncateAt.END);
+        topBar.addView(nowPlayingTitle, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        // ---- Bottom bar ----
+        btnAspect = new GlyphButton(this, GlyphButton.ASPECT, false, false, false);
+        btnAspect.setId(202);
+        btnAspect.setOnClickListener(v -> openAspectMenu());
+        GlyphButton btnZoom = new GlyphButton(this, GlyphButton.ZOOM, false, false, false);
+        btnZoom.setId(203);
+        btnZoom.setOnClickListener(v -> openZoomMenu());
+        GlyphButton btnAa = new GlyphButton(this, GlyphButton.AA, false, false, false);
+        btnAa.setId(204);
+        btnAa.setOnClickListener(v -> openSubSizeMenu());
+        GlyphButton btnGear = new GlyphButton(this, GlyphButton.GEAR, false, false, false);
+        btnGear.setId(205);
+        btnGear.setOnClickListener(v -> openSettingsMenu());
+
+        topBar.addView(btnAspect, btnLp(52, 44, 5));
+        topBar.addView(btnZoom, btnLp(52, 44, 5));
+        topBar.addView(btnAa, btnLp(52, 44, 5));
+        topBar.addView(btnGear, btnLp(52, 44, 5));
+
+        // ---------- Bottom bar ----------
         LinearLayout bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.VERTICAL);
-        bottomBar.setBackground(gradient(0x00000000, 0xE6000000));
-        bottomBar.setPadding(dp(30), dp(40), dp(30), dp(16));
+        bottomBar.setBackground(gradient(0x00000000, 0xD0000000));
+        bottomBar.setPadding(dp(28), dp(46), dp(28), dp(16));
 
         LinearLayout seekRow = new LinearLayout(this);
         seekRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -504,8 +684,7 @@ public class MainActivity extends Activity {
         timeCurrent = new TextView(this);
         timeCurrent.setText("00:00");
         timeCurrent.setTextColor(Color.WHITE);
-        timeCurrent.setTextSize(15);
-        timeCurrent.setTypeface(null, Typeface.BOLD);
+        timeCurrent.setTextSize(16);
 
         timeline = new TimelineView(this);
         timeline.setId(100);
@@ -530,78 +709,100 @@ public class MainActivity extends Activity {
             return false;
         });
 
+        // Tap / OK on this label: switch between total time and remaining time (-31:46)
         timeTotal = new TextView(this);
+        timeTotal.setId(211);
         timeTotal.setText("00:00");
-        timeTotal.setTextColor(C_TEXT2);
-        timeTotal.setTextSize(15);
+        timeTotal.setTextColor(Color.WHITE);
+        timeTotal.setTextSize(16);
+        timeTotal.setGravity(Gravity.CENTER);
+        timeTotal.setMinWidth(dp(76));
+        timeTotal.setPadding(dp(8), dp(4), dp(8), dp(4));
+        timeTotal.setFocusable(true);
+        timeTotal.setClickable(true);
+        StateListDrawable ttBg = new StateListDrawable();
+        ttBg.addState(new int[]{android.R.attr.state_focused}, makeBox(0x55FF8800, C_ACCENT, 10, 2));
+        ttBg.addState(new int[]{}, makeBox(0x00000000, 0x00000000, 10, 0));
+        timeTotal.setBackground(ttBg);
+        timeTotal.setOnClickListener(v -> {
+            showRemaining = !showRemaining;
+            prefs.edit().putBoolean("remaining", showRemaining).apply();
+            long len = mediaPlayer.getLength();
+            if (len > 0) updateTimes(isSeeking && pendingSeekTarget >= 0 ? pendingSeekTarget : mediaPlayer.getTime(), len);
+            showCenterToast(showRemaining ? "Showing time remaining" : "Showing total time");
+            resetOsdTimer();
+        });
 
         seekRow.addView(timeCurrent);
-        LinearLayout.LayoutParams tlLp = new LinearLayout.LayoutParams(0, dp(30), 1f);
-        tlLp.setMargins(dp(12), 0, dp(12), 0);
+        LinearLayout.LayoutParams tlLp = new LinearLayout.LayoutParams(0, dp(28), 1f);
+        tlLp.setMargins(dp(14), 0, dp(10), 0);
         seekRow.addView(timeline, tlLp);
         seekRow.addView(timeTotal);
         bottomBar.addView(seekRow, new LinearLayout.LayoutParams(-1, -2));
 
-        // Transport row: rewind / play-pause / forward
-        LinearLayout transport = new LinearLayout(this);
-        transport.setOrientation(LinearLayout.HORIZONTAL);
-        transport.setGravity(Gravity.CENTER);
-        transport.setPadding(0, dp(8), 0, dp(6));
+        // Controls row: [audio][cc]  .....  [rew] (pause) [fwd]  .....
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        controls.setPadding(0, dp(10), 0, 0);
 
-        IconView btnRew = new IconView(this, IconView.REW);
-        btnRew.setId(103);
+        LinearLayout leftGroup = new LinearLayout(this);
+        leftGroup.setOrientation(LinearLayout.HORIZONTAL);
+        leftGroup.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+        GlyphButton btnAudio = new GlyphButton(this, GlyphButton.AUDIO, false, false, false);
+        btnAudio.setId(206);
+        btnAudio.setOnClickListener(v -> openTrackMenu(true));
+        GlyphButton btnCc = new GlyphButton(this, GlyphButton.CC, false, false, false);
+        btnCc.setId(207);
+        btnCc.setOnClickListener(v -> openTrackMenu(false));
+        leftGroup.addView(btnAudio, btnLp(56, 46, 0));
+        leftGroup.addView(btnCc, btnLp(56, 46, 12));
+
+        LinearLayout centerGroup = new LinearLayout(this);
+        centerGroup.setOrientation(LinearLayout.HORIZONTAL);
+        centerGroup.setGravity(Gravity.CENTER);
+        GlyphButton btnRew = new GlyphButton(this, GlyphButton.REW, false, false, false);
+        btnRew.setId(208);
         btnRew.setOnClickListener(v -> {
             skipSeconds(-10);
             resetOsdTimer();
         });
-        btnPlayPause = new IconView(this, IconView.PAUSE);
-        btnPlayPause.setId(101);
+        btnPlayPause = new GlyphButton(this, GlyphButton.PAUSE, true, true, false);
+        btnPlayPause.setId(209);
         btnPlayPause.setOnClickListener(v -> {
             togglePlayPause();
             resetOsdTimer();
         });
-        IconView btnFwd = new IconView(this, IconView.FWD);
-        btnFwd.setId(104);
+        GlyphButton btnFwd = new GlyphButton(this, GlyphButton.FWD, false, false, false);
+        btnFwd.setId(210);
         btnFwd.setOnClickListener(v -> {
             skipSeconds(10);
             resetOsdTimer();
         });
+        centerGroup.addView(btnRew, btnLp(60, 46, 14));
+        centerGroup.addView(btnPlayPause, btnLp(64, 64, 14));
+        centerGroup.addView(btnFwd, btnLp(60, 46, 14));
 
-        timeline.setNextFocusDownId(101);
+        controls.addView(leftGroup, new LinearLayout.LayoutParams(0, -2, 1f));
+        controls.addView(centerGroup, new LinearLayout.LayoutParams(-2, -2));
+        controls.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        bottomBar.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+
+        // Focus navigation
+        timeline.setNextFocusUpId(202);
+        timeline.setNextFocusDownId(209);
+        btnBack.setNextFocusDownId(100);
+        btnAspect.setNextFocusDownId(100);
+        btnZoom.setNextFocusDownId(100);
+        btnAa.setNextFocusDownId(100);
+        btnGear.setNextFocusDownId(100);
+        btnAudio.setNextFocusUpId(100);
+        btnCc.setNextFocusUpId(100);
         btnRew.setNextFocusUpId(100);
         btnPlayPause.setNextFocusUpId(100);
-        btnFwd.setNextFocusUpId(100);
-
-        transport.addView(btnRew, iconLp(46, 14));
-        transport.addView(btnPlayPause, iconLp(58, 14));
-        transport.addView(btnFwd, iconLp(46, 14));
-        bottomBar.addView(transport, new LinearLayout.LayoutParams(-1, -2));
-
-        // Options row
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        chips.setGravity(Gravity.CENTER);
-
-        chipAudio = makeChip("Audio");
-        chipAudio.setOnClickListener(v -> showTrackDialog(true));
-        chipSub = makeChip("Subtitles");
-        chipSub.setOnClickListener(v -> showTrackDialog(false));
-        chipAspect = makeChip("");
-        chipAspect.setOnClickListener(v -> cycleAspect());
-        chipZoom = makeChip("");
-        chipZoom.setOnClickListener(v -> cycleZoom());
-        chipSubSize = makeChip("");
-        chipSubSize.setOnClickListener(v -> cycleSubSize());
-        chipDecoder = makeChip("");
-        chipDecoder.setOnClickListener(v -> cycleDecoder());
-
-        chips.addView(chipAudio);
-        chips.addView(chipSub);
-        chips.addView(chipAspect);
-        chips.addView(chipZoom);
-        chips.addView(chipSubSize);
-        chips.addView(chipDecoder);
-        bottomBar.addView(chips, new LinearLayout.LayoutParams(-1, -2));
+        btnFwd.setNextFocusUpId(211);
+        timeTotal.setNextFocusLeftId(100);
+        timeTotal.setNextFocusDownId(210);
 
         osdOverlay.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         osdOverlay.addView(bottomBar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
@@ -612,12 +813,6 @@ public class MainActivity extends Activity {
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
-    }
-
-    private LinearLayout.LayoutParams iconLp(int sizeDp, int marginDp) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
-        lp.setMargins(dp(marginDp), 0, dp(marginDp), 0);
-        return lp;
     }
 
     private GradientDrawable gradient(int top, int bottom) {
@@ -632,33 +827,205 @@ public class MainActivity extends Activity {
         return gd;
     }
 
-    private TextView makeChip(String text) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextColor(Color.WHITE);
-        t.setTextSize(13);
-        t.setTypeface(null, Typeface.BOLD);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(14), dp(7), dp(14), dp(7));
-        t.setFocusable(true);
-        t.setClickable(true);
-        StateListDrawable sld = new StateListDrawable();
-        sld.addState(new int[]{android.R.attr.state_focused}, makeBox(C_ACCENT, C_ACCENT, 18, 0));
-        sld.addState(new int[]{android.R.attr.state_pressed}, makeBox(C_ACCENT, C_ACCENT, 18, 0));
-        sld.addState(new int[]{}, makeBox(0x33FFFFFF, 0x00000000, 18, 0));
-        t.setBackground(sld);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        lp.setMargins(dp(4), dp(4), dp(4), 0);
-        t.setLayoutParams(lp);
-        return t;
+    private void updateGlyphs() {
+        if (btnAspect != null) btnAspect.setLabel(ASPECT_LABELS[aspectIdx]);
     }
 
-    private void updateChips() {
-        chipAspect.setText("Aspect: " + ASPECT_NAMES[aspectIdx]);
-        chipZoom.setText("Zoom: " + ZOOM_NAMES[zoomIdx]);
-        chipSubSize.setText("Sub size: " + SUB_NAMES[subSizeIdx]);
-        chipDecoder.setText("Decoder: " + DECODER_NAMES[decoderMode]);
+    private void updateTimes(long t, long len) {
+        timeCurrent.setText(formatDuration(t));
+        timeTotal.setText(showRemaining ? "-" + formatDuration(Math.max(0, len - t)) : formatDuration(len));
     }
+
+    // ===================== Popup menus (like the VLC audio / subtitle panels) =====================
+
+    private void showMenu(String title, int iconType, String[] labels, int selected, boolean fromTop,
+                          final PickListener listener) {
+        hideMenu(false);
+        if (menuOpener == null) menuOpener = getCurrentFocus();
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(makeBox(0xF2261B10, 0xFF3D2B17, 16, 1));
+        panel.setPadding(dp(14), dp(12), dp(14), dp(12));
+        panel.setMinimumWidth(dp(300));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(6), 0, 0, 0);
+        head.addView(new GlyphButton(this, iconType, false, false, true), new LinearLayout.LayoutParams(dp(32), dp(32)));
+        TextView ht = new TextView(this);
+        ht.setText(title);
+        ht.setTextColor(Color.WHITE);
+        ht.setTextSize(20);
+        ht.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams htLp = new LinearLayout.LayoutParams(-2, -2);
+        htLp.setMargins(dp(12), 0, 0, 0);
+        head.addView(ht, htLp);
+        panel.addView(head, new LinearLayout.LayoutParams(-1, -2));
+
+        View div = new View(this);
+        div.setBackgroundColor(0x33FFFFFF);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(-1, 1);
+        divLp.setMargins(0, dp(10), 0, dp(8));
+        panel.addView(div, divLp);
+
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        menuRows.clear();
+        for (int i = 0; i < labels.length; i++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), 0, dp(12), 0);
+            row.setFocusable(true);
+            row.setClickable(true);
+            StateListDrawable bg = new StateListDrawable();
+            bg.addState(new int[]{android.R.attr.state_focused}, makeBox(0x40FF8800, C_ACCENT, 10, 2));
+            bg.addState(new int[]{android.R.attr.state_pressed}, makeBox(0x40FF8800, C_ACCENT, 10, 2));
+            bg.addState(new int[]{}, makeBox(0x00000000, 0x00000000, 10, 0));
+            row.setBackground(bg);
+
+            row.addView(new RadioDot(this, i == selected), new LinearLayout.LayoutParams(dp(24), dp(24)));
+            TextView tv = new TextView(this);
+            tv.setText(labels[i]);
+            tv.setTextColor(Color.WHITE);
+            tv.setTextSize(17);
+            tv.setSingleLine(true);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(0, -2, 1f);
+            tvLp.setMargins(dp(14), 0, 0, 0);
+            row.addView(tv, tvLp);
+
+            final int idx = i;
+            row.setOnClickListener(v -> {
+                hideMenu(false);
+                listener.onPick(idx);
+                if (!menuVisible) restoreOpenerFocus();
+            });
+            rows.addView(row, new LinearLayout.LayoutParams(-1, dp(46)));
+            menuRows.add(row);
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(rows, new ViewGroup.LayoutParams(-1, -2));
+        panel.addView(sv, new LinearLayout.LayoutParams(-1, Math.min(labels.length * dp(46), dp(276))));
+
+        FrameLayout.LayoutParams lp;
+        if (fromTop) {
+            lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
+            lp.setMargins(0, dp(88), dp(30), 0);
+        } else {
+            lp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.LEFT);
+            lp.setMargins(dp(30), 0, 0, dp(150));
+        }
+        osdOverlay.addView(panel, lp);
+        menuPanel = panel;
+        menuVisible = true;
+        handler.removeCallbacks(hideOsdRunnable);
+        if (!menuRows.isEmpty()) menuRows.get(selected >= 0 && selected < menuRows.size() ? selected : 0).requestFocus();
+    }
+
+    private void hideMenu(boolean restoreFocus) {
+        if (menuPanel != null) {
+            osdOverlay.removeView(menuPanel);
+            menuPanel = null;
+        }
+        menuVisible = false;
+        menuRows.clear();
+        if (restoreFocus) restoreOpenerFocus();
+    }
+
+    private void restoreOpenerFocus() {
+        if (menuOpener != null) menuOpener.requestFocus();
+        menuOpener = null;
+        resetOsdTimer();
+    }
+
+    private void moveMenuFocus(int dir) {
+        if (menuRows.isEmpty()) return;
+        int cur = 0;
+        for (int i = 0; i < menuRows.size(); i++) {
+            if (menuRows.get(i).isFocused()) cur = i;
+        }
+        int next = Math.max(0, Math.min(menuRows.size() - 1, cur + dir));
+        menuRows.get(next).requestFocus();
+    }
+
+    private void openTrackMenu(final boolean isAudio) {
+        final MediaPlayer.TrackDescription[] tracks = isAudio ? mediaPlayer.getAudioTracks() : mediaPlayer.getSpuTracks();
+        if (tracks == null || tracks.length == 0) {
+            showCenterToast(isAudio ? "No audio tracks" : "No subtitles");
+            return;
+        }
+        int current = isAudio ? mediaPlayer.getAudioTrack() : mediaPlayer.getSpuTrack();
+        String[] names = new String[tracks.length];
+        int checked = -1;
+        for (int i = 0; i < tracks.length; i++) {
+            names[i] = tracks[i].name;
+            if (tracks[i].id == current) checked = i;
+        }
+        showMenu(isAudio ? "Audio" : "Subtitles", isAudio ? GlyphButton.AUDIO : GlyphButton.CC,
+                names, checked, false, which -> {
+                    if (isAudio) mediaPlayer.setAudioTrack(tracks[which].id);
+                    else mediaPlayer.setSpuTrack(tracks[which].id);
+                });
+    }
+
+    private void openAspectMenu() {
+        showMenu("Aspect ratio", GlyphButton.ASPECT, ASPECT_NAMES, aspectIdx, true, i -> {
+            aspectIdx = i;
+            applyVideoSettings();
+            updateGlyphs();
+            showCenterToast("Aspect: " + ASPECT_NAMES[i]);
+        });
+    }
+
+    private void openZoomMenu() {
+        showMenu("Zoom", GlyphButton.ZOOM, ZOOM_NAMES, zoomIdx, true, i -> {
+            zoomIdx = i;
+            applyVideoSettings();
+            showCenterToast("Zoom: " + ZOOM_NAMES[i]);
+        });
+    }
+
+    private void openSubSizeMenu() {
+        showMenu("Subtitle size", GlyphButton.AA, SUB_NAMES, subSizeIdx, true, i -> {
+            if (i == subSizeIdx) return;
+            subSizeIdx = i;
+            prefs.edit().putInt("subsize", subSizeIdx).apply();
+            showCenterToast("Subtitle size: " + SUB_NAMES[i]);
+            restartCurrent(); // size is applied when the media (re)starts, position is kept
+        });
+    }
+
+    private void openSettingsMenu() {
+        String[] opts = {"Decoder: " + DECODER_NAMES[decoderMode], "Playback speed: " + SPEED_NAMES[speedIdx]};
+        showMenu("Settings", GlyphButton.GEAR, opts, -1, true, i -> {
+            if (i == 0) openDecoderMenu();
+            else openSpeedMenu();
+        });
+    }
+
+    private void openDecoderMenu() {
+        showMenu("Decoder", GlyphButton.GEAR, DECODER_NAMES, decoderMode, true, i -> {
+            if (i == decoderMode) return;
+            decoderMode = i;
+            prefs.edit().putInt("decoder", decoderMode).apply();
+            showCenterToast("Decoder: " + DECODER_NAMES[i]);
+            restartCurrent();
+        });
+    }
+
+    private void openSpeedMenu() {
+        showMenu("Playback speed", GlyphButton.GEAR, SPEED_NAMES, speedIdx, true, i -> {
+            speedIdx = i;
+            applyVideoSettings();
+            showCenterToast("Speed: " + SPEED_NAMES[i]);
+        });
+    }
+
+    // ===================== Home list =====================
 
     class VideoAdapter extends BaseAdapter {
         @Override
@@ -816,7 +1183,8 @@ public class MainActivity extends Activity {
     private void playVideo(VideoItem item) {
         aspectIdx = 0;
         zoomIdx = 0;
-        updateChips();
+        speedIdx = 2;
+        updateGlyphs();
         long saved = getSavedPos(item.url);
         showResumeToast = saved > 0;
         startMedia(item, saved);
@@ -830,6 +1198,8 @@ public class MainActivity extends Activity {
     }
 
     private void startMedia(VideoItem item, long startMs) {
+        hideMenu(false);
+        menuOpener = null;
         currentItem = item;
         resumeStartMs = startMs;
         resumeApplied = startMs <= 3000;
@@ -841,7 +1211,7 @@ public class MainActivity extends Activity {
         nowPlayingTitle.setText(item.title);
         timeline.setProgress(0f);
         timeCurrent.setText("00:00");
-        timeTotal.setText("00:00");
+        timeTotal.setText(showRemaining ? "-00:00" : "00:00");
 
         Media media = new Media(libVLC, Uri.parse(item.url));
         if (decoderMode == 0) {
@@ -909,7 +1279,6 @@ public class MainActivity extends Activity {
                 if (decoderMode != 2 && currentItem != null) {
                     decoderMode = 2;
                     prefs.edit().putInt("decoder", decoderMode).apply();
-                    updateChips();
                     showCenterToast("Error - trying Software decoder");
                     restartCurrent();
                 } else {
@@ -923,75 +1292,19 @@ public class MainActivity extends Activity {
         try {
             mediaPlayer.setAspectRatio(ASPECT_VALUES[aspectIdx]);
             mediaPlayer.setVideoScale(ZOOM_VALUES[zoomIdx]);
+            mediaPlayer.setRate(SPEED_VALUES[speedIdx]);
         } catch (Exception ignored) {
         }
-    }
-
-    private void cycleAspect() {
-        aspectIdx = (aspectIdx + 1) % ASPECT_NAMES.length;
-        applyVideoSettings();
-        updateChips();
-        showCenterToast("Aspect: " + ASPECT_NAMES[aspectIdx]);
-        resetOsdTimer();
-    }
-
-    private void cycleZoom() {
-        zoomIdx = (zoomIdx + 1) % ZOOM_NAMES.length;
-        applyVideoSettings();
-        updateChips();
-        showCenterToast("Zoom: " + ZOOM_NAMES[zoomIdx]);
-        resetOsdTimer();
-    }
-
-    private void cycleSubSize() {
-        subSizeIdx = (subSizeIdx + 1) % SUB_NAMES.length;
-        prefs.edit().putInt("subsize", subSizeIdx).apply();
-        updateChips();
-        showCenterToast("Subtitle size: " + SUB_NAMES[subSizeIdx]);
-        restartCurrent(); // size is applied when the media (re)starts, position is kept
-    }
-
-    private void cycleDecoder() {
-        decoderMode = (decoderMode + 1) % DECODER_NAMES.length;
-        prefs.edit().putInt("decoder", decoderMode).apply();
-        updateChips();
-        showCenterToast("Decoder: " + DECODER_NAMES[decoderMode]);
-        restartCurrent();
-    }
-
-    private void showTrackDialog(final boolean isAudio) {
-        final MediaPlayer.TrackDescription[] tracks = isAudio ? mediaPlayer.getAudioTracks() : mediaPlayer.getSpuTracks();
-        if (tracks == null || tracks.length == 0) {
-            showCenterToast(isAudio ? "No audio tracks" : "No subtitles");
-            return;
-        }
-        int current = isAudio ? mediaPlayer.getAudioTrack() : mediaPlayer.getSpuTrack();
-        String[] names = new String[tracks.length];
-        int checked = -1;
-        for (int i = 0; i < tracks.length; i++) {
-            names[i] = tracks[i].name;
-            if (tracks[i].id == current) checked = i;
-        }
-        handler.removeCallbacks(hideOsdRunnable);
-        new AlertDialog.Builder(this)
-                .setTitle(isAudio ? "Audio track" : "Subtitle track")
-                .setSingleChoiceItems(names, checked, (d, which) -> {
-                    if (isAudio) mediaPlayer.setAudioTrack(tracks[which].id);
-                    else mediaPlayer.setSpuTrack(tracks[which].id);
-                    d.dismiss();
-                })
-                .setOnDismissListener(d -> resetOsdTimer())
-                .show();
     }
 
     private void togglePlayPause() {
         if (mediaPlayer.isPlaying()) {
             mediaPlayer.pause();
-            btnPlayPause.setType(IconView.PLAY);
+            btnPlayPause.setType(GlyphButton.PLAY);
             showCenterToast("Paused");
         } else {
             mediaPlayer.play();
-            btnPlayPause.setType(IconView.PAUSE);
+            btnPlayPause.setType(GlyphButton.PAUSE);
             showCenterToast("Playing");
         }
     }
@@ -1012,8 +1325,7 @@ public class MainActivity extends Activity {
         if (pendingSeekTarget > length - 1000) pendingSeekTarget = Math.max(0, length - 1000);
         isSeeking = true;
         timeline.setProgress((float) pendingSeekTarget / (float) length);
-        timeCurrent.setText(formatDuration(pendingSeekTarget));
-        timeTotal.setText(formatDuration(length));
+        updateTimes(pendingSeekTarget, length);
         showCenterToast(formatDuration(pendingSeekTarget) + " / " + formatDuration(length));
         handler.removeCallbacks(applySeekRunnable);
         handler.postDelayed(applySeekRunnable, 450);
@@ -1027,6 +1339,8 @@ public class MainActivity extends Activity {
         pendingSeekTarget = -1;
         isSeeking = false;
         saveResume();
+        hideMenu(false);
+        menuOpener = null;
         centerToast.setVisibility(View.GONE);
         bufferText.setVisibility(View.GONE);
         mediaPlayer.stop();
@@ -1057,8 +1371,8 @@ public class MainActivity extends Activity {
         if (len <= 0) return;
         if (t > 10000 && t < len * 0.95) {
             prefs.edit().putLong(resumeKey(currentItem.url), t).apply();
-        } else if (t >= len * 0.95 || t <= 3000) {
-            if (t >= len * 0.95) prefs.edit().remove(resumeKey(currentItem.url)).apply();
+        } else if (t >= len * 0.95) {
+            prefs.edit().remove(resumeKey(currentItem.url)).apply();
         }
     }
 
@@ -1079,6 +1393,7 @@ public class MainActivity extends Activity {
     }
 
     private void hideOsd() {
+        if (menuVisible) return; // keep controls while a menu is open
         osdOverlay.setVisibility(View.GONE);
         isOsdVisible = false;
     }
@@ -1090,7 +1405,7 @@ public class MainActivity extends Activity {
 
     private void resetOsdTimer() {
         handler.removeCallbacks(hideOsdRunnable);
-        handler.postDelayed(hideOsdRunnable, 5000);
+        if (!menuVisible) handler.postDelayed(hideOsdRunnable, 5000);
     }
 
     private String formatDuration(long ms) {
@@ -1108,6 +1423,24 @@ public class MainActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+
+        // A popup menu is open: keep focus inside it
+        if (menuVisible && playerLayout.getVisibility() == View.VISIBLE) {
+            if (down) {
+                if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                    moveMenuFocus(-1);
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    moveMenuFocus(1);
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    return true;
+                }
+            }
+            return super.dispatchKeyEvent(event);
+        }
 
         if (homeLayout.getVisibility() == View.VISIBLE && down) {
             if (!videoItems.isEmpty()) {
@@ -1133,20 +1466,22 @@ public class MainActivity extends Activity {
         if (playerLayout.getVisibility() == View.VISIBLE && down) {
             if (code == KeyEvent.KEYCODE_PROG_RED) {
                 showOsd();
-                showTrackDialog(true);
+                openTrackMenu(true);
                 return true;
             }
             if (code == KeyEvent.KEYCODE_PROG_GREEN) {
                 showOsd();
-                showTrackDialog(false);
+                openTrackMenu(false);
                 return true;
             }
             if (code == KeyEvent.KEYCODE_PROG_YELLOW) {
-                cycleAspect();
+                showOsd();
+                openAspectMenu();
                 return true;
             }
             if (code == KeyEvent.KEYCODE_PROG_BLUE) {
-                cycleZoom();
+                showOsd();
+                openZoomMenu();
                 return true;
             }
             if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY
@@ -1196,7 +1531,8 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (playerLayout.getVisibility() == View.VISIBLE) {
-            if (isOsdVisible) hideOsd();
+            if (menuVisible) hideMenu(true);
+            else if (isOsdVisible) hideOsd();
             else stopPlayback();
         } else {
             super.onBackPressed();
