@@ -30,6 +30,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONObject;
+import org.videolan.libvlc.Dialog;
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.Media;
 import org.videolan.libvlc.MediaPlayer;
@@ -149,6 +150,7 @@ public class MainActivity extends Activity {
     private int restoreAudioId = -99;
     private int restoreSpuId = -99;
     private int restoreAttempt = 0;
+    private volatile String lastVlcError = "";
 
     static class VideoItem {
         String title, url, srt;
@@ -546,6 +548,39 @@ public class MainActivity extends Activity {
         options.add("--network-caching=3000");
         options.add("--freetype-rel-fontsize=" + SUB_VALUES[subSizeIdx]);
         libVLC = new LibVLC(this, options);
+
+        // VLC asks "Insecure site, accept the certificate?" when a server's certificate is not trusted.
+        // Old TVs (Android 4.4) do not know newer certificate authorities, so without an answer VLC refuses
+        // the stream ("cannot play"). Accept it automatically. Also remember VLC's own error text.
+        Dialog.setCallbacks(libVLC, new Dialog.Callbacks() {
+            @Override
+            public void onDisplay(Dialog.ErrorMessage dialog) {
+                lastVlcError = dialog.getText() != null ? dialog.getText() : "";
+            }
+
+            @Override
+            public void onDisplay(Dialog.LoginDialog dialog) {
+                dialog.dismiss();
+            }
+
+            @Override
+            public void onDisplay(Dialog.QuestionDialog dialog) {
+                dialog.postAction(1); // 1 = "Accept"
+            }
+
+            @Override
+            public void onDisplay(Dialog.ProgressDialog dialog) {
+            }
+
+            @Override
+            public void onCanceled(Dialog dialog) {
+            }
+
+            @Override
+            public void onProgressUpdate(Dialog.ProgressDialog dialog) {
+            }
+        });
+
         mediaPlayer = new MediaPlayer(libVLC);
         // 3rd argument = true: enables the subtitle surface (needed to see subtitles)
         mediaPlayer.attachViews(videoLayout, null, true, false);
@@ -1514,7 +1549,9 @@ public class MainActivity extends Activity {
                     showCenterToast("Error - trying software decoder");
                     restartCurrent();
                 } else {
-                    showCenterToast("Cannot play this video");
+                    String why = lastVlcError == null ? "" : lastVlcError.replace("\n", " ").trim();
+                    if (why.length() > 110) why = why.substring(0, 110) + "...";
+                    showCenterToast(why.isEmpty() ? "Cannot play this video" : "Cannot play: " + why);
                 }
                 break;
         }
