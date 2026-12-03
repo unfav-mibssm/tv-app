@@ -152,6 +152,8 @@ public class MainActivity extends Activity {
 
     static class VideoItem {
         String title, url, srt;
+        String hdUrl = "", audioUrl = "", source = ""; // YouTube: separate HD video + audio streams
+        boolean useBasic = false;                       // set when the HD pair fails -> use the standard stream
         long timestamp;
     }
 
@@ -1252,6 +1254,9 @@ public class MainActivity extends Activity {
             card.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
 
             long saved = getSavedPos(item.url);
+            if ("youtube".equals(item.source)) {
+                card.addView(makeBadge("YouTube"));
+            }
             if (saved > 0) {
                 card.addView(makeBadge("Resume " + formatDuration(saved)));
             }
@@ -1313,6 +1318,9 @@ public class MainActivity extends Activity {
                         item.url = itemObj.optString("url", "").trim();
                         item.title = cleanTitle(itemObj.optString("title", ""), item.url);
                         item.srt = itemObj.optString("srt", "");
+                        item.hdUrl = itemObj.optString("hdUrl", "").trim();
+                        item.audioUrl = itemObj.optString("audioUrl", "").trim();
+                        item.source = itemObj.optString("source", "");
                         item.timestamp = itemObj.optLong("timestamp", 0);
                         if (!item.url.isEmpty()) fetched.add(item);
                     }
@@ -1416,7 +1424,9 @@ public class MainActivity extends Activity {
         timeTotal.setText(showRemaining ? "-00:00" : "00:00");
         miniSeek.setVisibility(View.GONE);
 
-        Media media = new Media(libVLC, Uri.parse(item.url));
+        // YouTube items can carry a separate HD video stream + audio stream (played together)
+        boolean useHd = !item.useBasic && !item.hdUrl.isEmpty();
+        Media media = new Media(libVLC, Uri.parse(useHd ? item.hdUrl : item.url));
         int mode = effectiveDecoder();
         if (mode == 0) {
             media.setHWDecoderEnabled(true, false);   // Auto: hardware if it works, otherwise software
@@ -1439,6 +1449,13 @@ public class MainActivity extends Activity {
                 fos.write(item.srt.getBytes(StandardCharsets.UTF_8));
                 fos.close();
                 media.addSlave(new Media.Slave(Media.Slave.Type.Subtitle, 4, Uri.fromFile(srtFile).toString()));
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (useHd && !item.audioUrl.isEmpty()) {
+            try {
+                media.addSlave(new Media.Slave(Media.Slave.Type.Audio, 4, item.audioUrl));
             } catch (Exception ignored) {
             }
         }
@@ -1487,7 +1504,12 @@ public class MainActivity extends Activity {
                 stopPlayback();
                 break;
             case MediaPlayer.Event.EncounteredError:
-                if (effectiveDecoder() != 2 && currentItem != null) {
+                if (currentItem != null && !currentItem.useBasic && !currentItem.hdUrl.isEmpty()
+                        && !currentItem.url.isEmpty() && !currentItem.url.equals(currentItem.hdUrl)) {
+                    currentItem.useBasic = true;
+                    showCenterToast("HD failed - using standard quality");
+                    restartCurrent();
+                } else if (effectiveDecoder() != 2 && currentItem != null) {
                     softwareFallback = true;
                     showCenterToast("Error - trying software decoder");
                     restartCurrent();
