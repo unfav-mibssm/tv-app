@@ -29,6 +29,7 @@ import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.videolan.libvlc.Dialog;
 import org.videolan.libvlc.LibVLC;
@@ -84,6 +85,10 @@ public class MainActivity extends Activity {
 
     private static final String[] SPEED_NAMES = {"0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x"};
     private static final float[] SPEED_VALUES = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+
+    // More buffer = smoother playback on slow internet (but a longer wait before the video starts)
+    private static final String[] BUFFER_NAMES = {"Normal (3 s)", "Large (8 s)", "Huge (20 s)"};
+    private static final int[] BUFFER_VALUES = {3000, 8000, 20000};
 
     interface PickListener {
         void onPick(int index);
@@ -144,6 +149,7 @@ public class MainActivity extends Activity {
     private int subSizeIdx = 1;
     private int scaleIdx = 0;
     private int speedIdx = 2;
+    private int bufferIdx = 0;
 
     // Keep the user's chosen audio / subtitle track when the video restarts (size / decoder change)
     private boolean pendingRestore = false;
@@ -155,6 +161,9 @@ public class MainActivity extends Activity {
     static class VideoItem {
         String title, url, srt;
         String hdUrl = "", audioUrl = "", source = ""; // YouTube: separate HD video + audio streams
+        final List<String> qLabels = new ArrayList<>(), qUrls = new ArrayList<>();   // YouTube video qualities
+        final List<String> aLabels = new ArrayList<>(), aUrls = new ArrayList<>();   // YouTube audio languages
+        int qIdx = -1, aIdx = -1;
         boolean useBasic = false;                       // set when the HD pair fails -> use the standard stream
         long timestamp;
     }
@@ -524,6 +533,7 @@ public class MainActivity extends Activity {
         decoderMode = prefs.getInt("decoder_v2", 0);
         subSizeIdx = prefs.getInt("subsize", 1);
         showRemaining = prefs.getBoolean("remaining", false);
+        bufferIdx = Math.max(0, Math.min(BUFFER_VALUES.length - 1, prefs.getInt("buffer", 0)));
         pairingCode = String.valueOf(1000 + new Random().nextInt(9000));
 
         FrameLayout root = new FrameLayout(this);
@@ -1206,10 +1216,72 @@ public class MainActivity extends Activity {
     }
 
     private void openSettingsMenu() {
-        String[] opts = {"Decoder: " + DECODER_NAMES[decoderMode], "Playback speed: " + SPEED_NAMES[speedIdx]};
-        showMenu("Settings", GlyphButton.GEAR, opts, -1, true, i -> {
-            if (i == 0) openDecoderMenu();
-            else openSpeedMenu();
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+        VideoItem it = currentItem;
+
+        // YouTube options first (only for YouTube videos)
+        if (it != null && it.qUrls.size() > 1) {
+            String q = (it.qIdx >= 0 && it.qIdx < it.qLabels.size()) ? it.qLabels.get(it.qIdx) : "Auto";
+            labels.add("Video quality: " + q);
+            actions.add(this::openQualityMenu);
+        }
+        if (it != null && it.aUrls.size() > 1) {
+            String a = (it.aIdx >= 0 && it.aIdx < it.aLabels.size()) ? it.aLabels.get(it.aIdx) : "Default";
+            labels.add("Audio language: " + a);
+            actions.add(this::openYtAudioMenu);
+        }
+        labels.add("Network buffer: " + BUFFER_NAMES[bufferIdx]);
+        actions.add(this::openBufferMenu);
+        labels.add("Decoder: " + DECODER_NAMES[decoderMode]);
+        actions.add(this::openDecoderMenu);
+        labels.add("Playback speed: " + SPEED_NAMES[speedIdx]);
+        actions.add(this::openSpeedMenu);
+
+        showMenu("Settings", GlyphButton.GEAR, labels.toArray(new String[0]), -1, true, i -> actions.get(i).run());
+    }
+
+    // Restart at the same spot without trying to restore the old audio/subtitle track
+    private void restartFresh() {
+        if (currentItem == null) return;
+        long pos = Math.max(0, mediaPlayer.getTime());
+        pendingRestore = false;
+        showResumeToast = false;
+        startMedia(currentItem, pos);
+    }
+
+    private void openQualityMenu() {
+        final VideoItem it = currentItem;
+        if (it == null || it.qUrls.isEmpty()) return;
+        showMenu("Video quality", GlyphButton.GEAR, it.qLabels.toArray(new String[0]), it.qIdx, true, i -> {
+            if (i == it.qIdx && !it.useBasic) return;
+            it.qIdx = i;
+            it.hdUrl = it.qUrls.get(i);
+            it.useBasic = false;
+            showCenterToast("Quality " + it.qLabels.get(i));
+            restartFresh();
+        });
+    }
+
+    private void openYtAudioMenu() {
+        final VideoItem it = currentItem;
+        if (it == null || it.aUrls.isEmpty()) return;
+        showMenu("Audio language", GlyphButton.AUDIO, it.aLabels.toArray(new String[0]), it.aIdx, true, i -> {
+            if (i == it.aIdx) return;
+            it.aIdx = i;
+            it.audioUrl = it.aUrls.get(i);
+            showCenterToast(it.aLabels.get(i));
+            restartFresh();
+        });
+    }
+
+    private void openBufferMenu() {
+        showMenu("Network buffer", GlyphButton.GEAR, BUFFER_NAMES, bufferIdx, true, i -> {
+            if (i == bufferIdx) return;
+            bufferIdx = i;
+            prefs.edit().putInt("buffer", bufferIdx).apply();
+            showCenterToast("Buffer: " + BUFFER_NAMES[i]);
+            restartCurrent();
         });
     }
 
@@ -1356,6 +1428,26 @@ public class MainActivity extends Activity {
                         item.hdUrl = itemObj.optString("hdUrl", "").trim();
                         item.audioUrl = itemObj.optString("audioUrl", "").trim();
                         item.source = itemObj.optString("source", "");
+                        item.qIdx = itemObj.optInt("qi", -1);
+                        item.aIdx = itemObj.optInt("ai", -1);
+                        JSONArray qa = itemObj.optJSONArray("qualities");
+                        if (qa != null) {
+                            for (int k = 0; k < qa.length(); k++) {
+                                JSONObject o = qa.optJSONObject(k);
+                                if (o == null || o.optString("u", "").isEmpty()) continue;
+                                item.qUrls.add(o.optString("u"));
+                                item.qLabels.add(o.optString("h", "?") + "p");
+                            }
+                        }
+                        JSONArray aa = itemObj.optJSONArray("audios");
+                        if (aa != null) {
+                            for (int k = 0; k < aa.length(); k++) {
+                                JSONObject o = aa.optJSONObject(k);
+                                if (o == null || o.optString("u", "").isEmpty()) continue;
+                                item.aUrls.add(o.optString("u"));
+                                item.aLabels.add(o.optString("n", "Track " + (k + 1)));
+                            }
+                        }
                         item.timestamp = itemObj.optLong("timestamp", 0);
                         if (!item.url.isEmpty()) fetched.add(item);
                     }
@@ -1472,7 +1564,7 @@ public class MainActivity extends Activity {
             media.addOption(":avcodec-skiploopfilter=4");
             media.addOption(":avcodec-fast");
         }
-        media.addOption(":network-caching=3000");
+        media.addOption(":network-caching=" + BUFFER_VALUES[bufferIdx]);
         media.addOption(":http-reconnect=true");
         media.addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20");
         media.addOption(":freetype-rel-fontsize=" + SUB_VALUES[subSizeIdx]);
