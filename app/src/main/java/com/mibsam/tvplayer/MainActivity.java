@@ -2,6 +2,7 @@ package com.mibsam.tvplayer;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -94,6 +95,10 @@ public class MainActivity extends Activity {
         void onPick(int index);
     }
 
+    private static final int REQ_LIVE = 7;
+    private static final int LIVE_TIMEOUT_MS = 25000;
+    private TextView liveButton;
+
     private String pairingCode;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
@@ -166,7 +171,18 @@ public class MainActivity extends Activity {
         int qIdx = -1, aIdx = -1;
         boolean useBasic = false;                       // set when the HD pair fails -> use the standard stream
         long timestamp;
+        boolean live = false;                           // IPTV channel
+        String userAgent = "", referrer = "";           // some channels need these
     }
+
+    // A dead stream often just keeps loading, so give up after a while
+    private final Runnable liveTimeoutRunnable = () -> {
+        if (currentItem != null && currentItem.live) {
+            spinner.setVisibility(View.GONE);
+            mediaPlayer.stop();
+            showCenterToast("Channel unavailable - press UP / DOWN for another");
+        }
+    };
 
     private final Runnable hideOsdRunnable = this::hideOsd;
     private final Runnable hideToastRunnable = () -> infoToast.setVisibility(View.GONE);
@@ -669,7 +685,7 @@ public class MainActivity extends Activity {
         codeView.setLayoutParams(codeLp);
 
         TextView subHint = new TextView(this);
-        subHint.setText("UP / DOWN  select      OK  play");
+        subHint.setText("UP / DOWN  select      OK  play      LEFT  Live TV");
         subHint.setTextColor(0xFF707070);
         subHint.setTextSize(13);
         subHint.setGravity(Gravity.CENTER);
@@ -680,6 +696,24 @@ public class MainActivity extends Activity {
         sidebar.addView(codeLabel);
         sidebar.addView(codeView);
         sidebar.addView(subHint);
+
+        liveButton = new TextView(this);
+        liveButton.setText("LIVE TV");
+        liveButton.setTextColor(Color.WHITE);
+        liveButton.setTextSize(18);
+        liveButton.setTypeface(null, Typeface.BOLD);
+        liveButton.setGravity(Gravity.CENTER);
+        liveButton.setPadding(dp(28), dp(10), dp(28), dp(10));
+        liveButton.setFocusable(true);
+        liveButton.setClickable(true);
+        StateListDrawable liveBg = new StateListDrawable();
+        liveBg.addState(new int[]{android.R.attr.state_focused}, makeBox(C_ACCENT, Color.WHITE, 12, 2));
+        liveBg.addState(new int[]{}, makeBox(0xFF101010, C_ACCENT, 12, 1));
+        liveButton.setBackground(liveBg);
+        liveButton.setOnClickListener(v -> openLiveTv());
+        LinearLayout.LayoutParams liveLp = new LinearLayout.LayoutParams(-2, -2);
+        liveLp.setMargins(0, dp(18), 0, 0);
+        sidebar.addView(liveButton, liveLp);
 
         // ---- Right: video list ----
         LinearLayout inbox = new LinearLayout(this);
@@ -1461,7 +1495,7 @@ public class MainActivity extends Activity {
                     emptyHint.setVisibility(videoItems.isEmpty() ? View.VISIBLE : View.GONE);
                     if (selectedIndex >= videoItems.size()) selectedIndex = 0;
                     adapter.notifyDataSetChanged();
-                    if (wasEmpty && !videoItems.isEmpty()) {
+                    if (wasEmpty && !videoItems.isEmpty() && !liveButton.isFocused()) {
                         listView.requestFocus();
                         listView.setSelection(0);
                     }
@@ -1481,6 +1515,40 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         return "Video";
+    }
+
+    // ===================== Live TV =====================
+
+    private void openLiveTv() {
+        startActivityForResult(new Intent(this, IptvActivity.class), REQ_LIVE);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == REQ_LIVE && result == RESULT_OK) playChannel(IptvActivity.playingIndex);
+    }
+
+    private void playChannel(int index) {
+        int n = IptvActivity.playing.size();
+        if (n == 0) return;
+        IptvActivity.playingIndex = ((index % n) + n) % n;
+        M3u.Channel c = IptvActivity.playing.get(IptvActivity.playingIndex);
+        VideoItem item = new VideoItem();
+        item.title = c.name;
+        item.url = c.url;
+        item.srt = "";
+        item.live = true;
+        item.userAgent = c.userAgent;
+        item.referrer = c.referrer;
+        scaleIdx = 0;
+        speedIdx = 2;
+        softwareFallback = false;
+        pendingRestore = false;
+        showResumeToast = false;
+        lastVlcError = "";
+        updateGlyphs();
+        startMedia(item, 0);
     }
 
     // ===================== Playback =====================
@@ -1538,6 +1606,9 @@ public class MainActivity extends Activity {
         hideMenu(false);
         menuOpener = null;
         currentItem = item;
+        if (item.live) startMs = 0; // live streams have no position to resume
+        handler.removeCallbacks(liveTimeoutRunnable);
+        if (item.live) handler.postDelayed(liveTimeoutRunnable, LIVE_TIMEOUT_MS);
         resumeStartMs = startMs;
         resumeApplied = startMs <= 3000;
         voutCount = 0;
@@ -1566,7 +1637,8 @@ public class MainActivity extends Activity {
         }
         media.addOption(":network-caching=" + BUFFER_VALUES[bufferIdx]);
         media.addOption(":http-reconnect=true");
-        media.addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20");
+        media.addOption(":http-user-agent=" + (item.userAgent.isEmpty() ? "VLC/3.0.20 LibVLC/3.0.20" : item.userAgent));
+        if (!item.referrer.isEmpty()) media.addOption(":http-referrer=" + item.referrer);
         media.addOption(":freetype-rel-fontsize=" + SUB_VALUES[subSizeIdx]);
 
         if (item.srt != null && !item.srt.isEmpty()) {
@@ -1598,12 +1670,20 @@ public class MainActivity extends Activity {
             restoreAttempt = 0;
             handler.postDelayed(restoreTracksRunnable, 1500);
         }
-        showOsd();
+        if (item.live) {
+            // Keep the controls hidden so UP / DOWN can change channels straight away
+            osdOverlay.setVisibility(View.GONE);
+            isOsdVisible = false;
+            showCenterToast(item.title);
+        } else {
+            showOsd();
+        }
     }
 
     private void onPlayerEvent(int type, float buffering, int vouts) {
         switch (type) {
             case MediaPlayer.Event.Playing:
+                handler.removeCallbacks(liveTimeoutRunnable);
                 if (!resumeApplied && resumeStartMs > 3000) {
                     resumeApplied = true;
                     mediaPlayer.setTime(resumeStartMs);
@@ -1627,6 +1707,12 @@ public class MainActivity extends Activity {
                 }
                 break;
             case MediaPlayer.Event.EndReached:
+                if (currentItem != null && currentItem.live) {
+                    handler.removeCallbacks(liveTimeoutRunnable);
+                    spinner.setVisibility(View.GONE);
+                    showCenterToast("Channel stopped - press UP / DOWN for another");
+                    break;
+                }
                 if (currentItem != null) prefs.edit().remove(resumeKey(currentItem.url)).apply();
                 stopPlayback();
                 break;
@@ -1640,6 +1726,10 @@ public class MainActivity extends Activity {
                     softwareFallback = true;
                     showCenterToast("Error - trying software decoder");
                     restartCurrent();
+                } else if (currentItem != null && currentItem.live) {
+                    handler.removeCallbacks(liveTimeoutRunnable);
+                    spinner.setVisibility(View.GONE);
+                    showCenterToast("Channel unavailable - press UP / DOWN for another");
                 } else {
                     String why = lastVlcError == null ? "" : lastVlcError.replace("\n", " ").trim();
                     if (why.length() > 110) why = why.substring(0, 110) + "...";
@@ -1700,6 +1790,8 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(watchdogRunnable);
         handler.removeCallbacks(applySeekRunnable);
         handler.removeCallbacks(restoreTracksRunnable);
+        handler.removeCallbacks(liveTimeoutRunnable);
+        boolean wasLive = currentItem != null && currentItem.live;
         pendingRestore = false;
         pendingSeekTarget = -1;
         isSeeking = false;
@@ -1721,6 +1813,7 @@ public class MainActivity extends Activity {
         currentItem = null;
         adapter.notifyDataSetChanged();
         listView.requestFocus();
+        if (wasLive) openLiveTv();
     }
 
     // ===================== Resume =====================
@@ -1734,7 +1827,7 @@ public class MainActivity extends Activity {
     }
 
     private void saveResume() {
-        if (currentItem == null || mediaPlayer == null || isSeeking) return;
+        if (currentItem == null || currentItem.live || mediaPlayer == null || isSeeking) return;
         long t = mediaPlayer.getTime();
         long len = mediaPlayer.getLength();
         if (len <= 0) return;
@@ -1813,6 +1906,17 @@ public class MainActivity extends Activity {
         }
 
         if (homeLayout.getVisibility() == View.VISIBLE && down) {
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                liveButton.requestFocus();
+                return true;
+            }
+            if (liveButton.isFocused()) {
+                if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    listView.requestFocus();
+                    return true;
+                }
+                return super.dispatchKeyEvent(event);
+            }
             if (!videoItems.isEmpty()) {
                 if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
                     selectedIndex = (selectedIndex + 1) % videoItems.size();
@@ -1869,6 +1973,22 @@ public class MainActivity extends Activity {
             }
             if (code == KeyEvent.KEYCODE_MEDIA_STOP) {
                 stopPlayback();
+                return true;
+            }
+
+            boolean live = currentItem != null && currentItem.live;
+            if (code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_CHANNEL_DOWN
+                    || (live && !isOsdVisible
+                    && (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN))) {
+                if (live) {
+                    boolean next = code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_DPAD_DOWN;
+                    playChannel(IptvActivity.playingIndex + (next ? 1 : -1));
+                    return true;
+                }
+            }
+            if (live && !isOsdVisible
+                    && (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) {
+                showOsd();
                 return true;
             }
 
