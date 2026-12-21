@@ -92,7 +92,8 @@ final class OldTvTls extends SSLSocketFactory {
                 return system.getAcceptedIssuers();
             }
         };
-        SSLContext ctx = SSLContext.getInstance("TLS");
+        // Conscrypt brings modern encryption that Android 4.4 itself does not have
+        SSLContext ctx = SSLContext.getInstance("TLS", org.conscrypt.Conscrypt.newProvider());
         ctx.init(null, new TrustManager[]{both}, null);
         return new OldTvTls(ctx.getSocketFactory());
     }
