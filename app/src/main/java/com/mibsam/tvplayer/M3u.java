@@ -9,6 +9,8 @@ import java.util.List;
 final class M3u {
     static final class Channel {
         String name = "", url = "", group = "", userAgent = "", referrer = "";
+        // Filled when the three playlists are joined, each like ";News;Kids;"
+        String country = "", language = "", genre = "";
     }
 
     static List<Channel> parse(BufferedReader in) throws IOException {

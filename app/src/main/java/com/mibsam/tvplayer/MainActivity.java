@@ -98,6 +98,8 @@ public class MainActivity extends Activity {
     private static final int REQ_LIVE = 7;
     private static final int LIVE_TIMEOUT_MS = 25000;
     private TextView liveButton;
+    private boolean viewsAttached = false; // video surface connected to the player
+    private boolean pendingLive = false;   // a channel was picked, play it once this screen is back
 
     private String pairingCode;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -610,6 +612,7 @@ public class MainActivity extends Activity {
         mediaPlayer = new MediaPlayer(libVLC);
         // 3rd argument = true: enables the subtitle surface (needed to see subtitles)
         mediaPlayer.attachViews(videoLayout, null, true, false);
+        viewsAttached = true;
         mediaPlayer.setEventListener(event -> {
             final int type = event.type;
             final float buf = (type == MediaPlayer.Event.Buffering) ? event.getBuffering() : 100f;
@@ -622,6 +625,7 @@ public class MainActivity extends Activity {
         try {
             mediaPlayer.setEventListener(null);
             mediaPlayer.stop();
+            viewsAttached = false;
             mediaPlayer.detachViews();
             mediaPlayer.release();
             libVLC.release();
@@ -1526,7 +1530,36 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == REQ_LIVE && result == RESULT_OK) playChannel(IptvActivity.playingIndex);
+        if (request == REQ_LIVE && result == RESULT_OK) pendingLive = true;
+    }
+
+    // Android destroys the video surface when another screen covers this one. Without
+    // reconnecting it, the next video has sound but a black picture.
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (mediaPlayer != null && !viewsAttached) {
+            mediaPlayer.attachViews(videoLayout, null, true, false);
+            viewsAttached = true;
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (mediaPlayer != null && viewsAttached) {
+            mediaPlayer.detachViews();
+            viewsAttached = false;
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (pendingLive) {
+            pendingLive = false;
+            playChannel(IptvActivity.playingIndex);
+        }
     }
 
     private void playChannel(int index) {

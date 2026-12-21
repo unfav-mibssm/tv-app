@@ -1,6 +1,7 @@
 package com.mibsam.tvplayer;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -9,13 +10,12 @@ import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.Editable;
 import android.text.TextUtils;
-import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.inputmethod.EditorInfo;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -46,6 +46,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -56,32 +57,33 @@ import javax.net.ssl.SSLSocket;
 
 public class IptvActivity extends Activity {
     private static final String BASE = "https://iptv-org.github.io/iptv/";
-    private static final String[] TABS = {"Country", "Language", "Genre", "Favourites"};
     private static final String[] FILES = {"index.country.m3u", "index.language.m3u", "index.category.m3u"};
-    private static final int FAV = 3;
+    private static final String[] FILTERS = {"Country", "Language", "Genre"};
     private static final long CACHE_MS = 24L * 60 * 60 * 1000;
-    private static final int C_ACCENT = 0xFFFF8800;
+    private static final int PAGE = 20;
 
     // The player reads these to switch channels with CH+ / CH-
     static List<M3u.Channel> playing = new ArrayList<>();
     static int playingIndex = 0;
 
+    // Kept while the app is open, so coming back from a channel is instant
+    private static List<M3u.Channel> all;
+    private static long allTime;
+    private static String query = "";
+    private static boolean favOnly = false;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Collator collator = Collator.getInstance(Locale.ENGLISH);
     private SharedPreferences prefs;
 
-    private final TextView[] tabViews = new TextView[TABS.length];
-    private EditText search;
+    private final String[] chosen = {"", "", ""}; // "" means All
+    private final TextView[] buttons = new TextView[6]; // country, language, genre, favourites, search, clear
     private TextView status;
-    private ListView groupList, channelList;
-    private ArrayAdapter<String> groupAdapter;
+    private ListView channelList;
     private ArrayAdapter<M3u.Channel> channelAdapter;
 
-    private int tab = 0;
+    private boolean loading = false;
     private boolean restore = true;
-    private int loadId = 0; // ignores results of an older download
-    private final List<String> groupNames = new ArrayList<>();
-    private Map<String, List<M3u.Channel>> groups = new HashMap<>();
     private final List<M3u.Channel> shown = new ArrayList<>();
     private final List<M3u.Channel> favourites = new ArrayList<>();
     private final Set<String> favUrls = new HashSet<>();
@@ -91,10 +93,12 @@ public class IptvActivity extends Activity {
         super.onCreate(b);
         collator.setStrength(Collator.PRIMARY);
         prefs = getSharedPreferences("tvcast", MODE_PRIVATE);
+        for (int i = 0; i < 3; i++) chosen[i] = prefs.getString("iptv_filter" + i, "");
         loadFavourites();
         buildUi();
-        openTab(prefs.getInt("iptv_tab", 0));
-        tabViews[tab].requestFocus();
+        buttons[0].requestFocus();
+        if (all != null && System.currentTimeMillis() - allTime < CACHE_MS) refresh();
+        else loadAll();
     }
 
     // ===================== UI =====================
@@ -105,7 +109,7 @@ public class IptvActivity extends Activity {
 
     private StateListDrawable focusBg() {
         StateListDrawable d = new StateListDrawable();
-        d.addState(new int[]{android.R.attr.state_focused}, new ColorDrawable(0xFF5A3A10));
+        d.addState(new int[]{android.R.attr.state_focused}, new ColorDrawable(0xFF8A4A00));
         d.addState(new int[]{}, new ColorDrawable(0xFF1B1B1B));
         return d;
     }
@@ -117,70 +121,30 @@ public class IptvActivity extends Activity {
         root.setPadding(dp(24), dp(16), dp(24), dp(16));
 
         LinearLayout top = new LinearLayout(this);
-        for (int i = 0; i < TABS.length; i++) {
+        for (int i = 0; i < buttons.length; i++) {
             final int index = i;
             TextView t = new TextView(this);
-            t.setText(TABS[i]);
-            t.setTextSize(17);
+            t.setTextSize(15);
             t.setTextColor(Color.WHITE);
-            t.setPadding(dp(16), dp(10), dp(16), dp(10));
+            t.setSingleLine(true);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(dp(8), dp(10), dp(8), dp(10));
             t.setFocusable(true);
             t.setClickable(true);
             t.setBackground(focusBg());
-            t.setOnClickListener(v -> openTab(index));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            lp.setMargins(0, 0, dp(8), 0);
+            t.setOnClickListener(v -> press(index));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, i < 3 || i == 4 ? 1.3f : 0.8f);
+            lp.setMargins(0, 0, dp(6), 0);
             top.addView(t, lp);
-            tabViews[i] = t;
+            buttons[i] = t;
         }
-        search = new EditText(this);
-        search.setHint("Search channels");
-        search.setSingleLine(true);
-        search.setTextColor(Color.WHITE);
-        search.setHintTextColor(0xFF808080);
-        search.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
-            }
-
-            @Override
-            public void onTextChanged(CharSequence s, int a, int b, int c) {
-                showChannels();
-            }
-
-            @Override
-            public void afterTextChanged(Editable s) {
-            }
-        });
-        top.addView(search, new LinearLayout.LayoutParams(0, -2, 1f));
         root.addView(top);
 
         status = new TextView(this);
         status.setTextColor(0xFFB0B0B0);
         status.setPadding(0, dp(8), 0, dp(8));
         root.addView(status);
-
-        LinearLayout lists = new LinearLayout(this);
-        groupList = new ListView(this);
-        groupList.setSelector(new ColorDrawable(0x66FF8800));
-        groupList.setDrawSelectorOnTop(true);
-        groupAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, groupNames) {
-            @Override
-            public View getView(int pos, View old, ViewGroup parent) {
-                TextView t = row(old);
-                String g = getItem(pos);
-                t.setText(g + "  (" + groups.get(g).size() + ")");
-                return t;
-            }
-        };
-        groupList.setAdapter(groupAdapter);
-        groupList.setOnItemClickListener((p, v, pos, id) -> {
-            prefs.edit().putString("iptv_group" + tab, groupNames.get(pos)).apply();
-            search.setText("");
-            showChannels();
-            channelList.requestFocus();
-            channelList.setSelection(0);
-        });
 
         channelList = new ListView(this);
         channelList.setSelector(new ColorDrawable(0x66FF8800));
@@ -200,11 +164,9 @@ public class IptvActivity extends Activity {
             toggleFavourite(shown.get(pos));
             return true;
         });
-
-        lists.addView(groupList, new LinearLayout.LayoutParams(0, -1, 0.35f));
-        lists.addView(channelList, new LinearLayout.LayoutParams(0, -1, 0.65f));
-        root.addView(lists, new LinearLayout.LayoutParams(-1, 0, 1f));
+        root.addView(channelList, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(root);
+        updateButtons();
     }
 
     private TextView row(View old) {
@@ -221,92 +183,166 @@ public class IptvActivity extends Activity {
         return t;
     }
 
-    // ===================== Tabs and lists =====================
+    private void updateButtons() {
+        for (int i = 0; i < 3; i++) buttons[i].setText(FILTERS[i] + ": " + (chosen[i].isEmpty() ? "All" : chosen[i]));
+        buttons[3].setText(favOnly ? "\u2605 Only" : "\u2605 Off");
+        buttons[4].setText(query.isEmpty() ? "Search" : "Search: " + query);
+        buttons[5].setText("Clear");
+    }
 
-    private void openTab(int index) {
-        tab = index;
-        prefs.edit().putInt("iptv_tab", tab).apply();
-        for (int i = 0; i < tabViews.length; i++) tabViews[i].setTextColor(i == tab ? C_ACCENT : Color.WHITE);
-        groups = new HashMap<>();
-        groupNames.clear();
-        groupAdapter.notifyDataSetChanged();
-        groupList.setVisibility(tab == FAV ? View.GONE : View.VISIBLE);
-        search.setText("");
-        loadId++;
-        if (tab == FAV) {
-            showChannels();
+    // ===================== Remote keys =====================
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int code = e.getKeyCode();
+        if (channelList.hasFocus() && !shown.isEmpty()) {
+            boolean left = code == KeyEvent.KEYCODE_DPAD_LEFT;
+            boolean fav = code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_MENU;
+            boolean down = code == KeyEvent.KEYCODE_CHANNEL_DOWN || code == KeyEvent.KEYCODE_PAGE_DOWN
+                    || code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD;
+            boolean up = code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_PAGE_UP
+                    || code == KeyEvent.KEYCODE_MEDIA_REWIND;
+            if (left || fav || up || down) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    int at = Math.max(0, channelList.getSelectedItemPosition());
+                    if (left) buttons[0].requestFocus();
+                    else if (fav) {
+                        if (e.getRepeatCount() == 0) toggleFavourite(shown.get(Math.min(at, shown.size() - 1)));
+                    } else {
+                        channelList.setSelection(Math.max(0, Math.min(shown.size() - 1, at + (down ? PAGE : -PAGE))));
+                    }
+                }
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    // BACK from the list jumps to the filters; BACK again leaves Live TV
+    @Override
+    public void onBackPressed() {
+        if (channelList.hasFocus()) buttons[0].requestFocus();
+        else super.onBackPressed();
+    }
+
+    // ===================== Filters and search =====================
+
+    private void press(int index) {
+        if (all == null) {
+            if (!loading) loadAll(); // retry after an error
             return;
         }
-        shown.clear();
-        channelAdapter.notifyDataSetChanged();
-        status.setText("Loading channels...");
-        final int myLoad = loadId;
-        final String name = FILES[tab];
-        new Thread(() -> {
-            try {
-                final Map<String, List<M3u.Channel>> result = load(name);
-                handler.post(() -> {
-                    if (myLoad == loadId) showGroups(result);
-                });
-            } catch (Exception e) {
-                handler.post(() -> {
-                    if (myLoad == loadId) status.setText("Could not load channels. Press OK on the tab to retry. (" + e.getMessage() + ")");
-                });
-            }
-        }).start();
+        if (index < 3) pickFilter(index);
+        else if (index == 3) {
+            favOnly = !favOnly;
+            refresh();
+        } else if (index == 4) askSearch();
+        else {
+            for (int i = 0; i < 3; i++) setFilter(i, "");
+            query = "";
+            favOnly = false;
+            refresh();
+        }
     }
 
-    private void showGroups(Map<String, List<M3u.Channel>> result) {
-        groups = result;
-        groupNames.clear();
-        groupNames.addAll(result.keySet());
-        Collections.sort(groupNames, (a, b) -> {
+    private void setFilter(int i, String value) {
+        chosen[i] = value;
+        prefs.edit().putString("iptv_filter" + i, value).apply();
+    }
+
+    private static String field(M3u.Channel c, int i) {
+        return i == 0 ? c.country : i == 1 ? c.language : c.genre;
+    }
+
+    // skip = the filter whose list we are building (-1 = apply all of them)
+    private boolean matches(M3u.Channel c, String q, int skip) {
+        for (int i = 0; i < 3; i++)
+            if (i != skip && !chosen[i].isEmpty() && !field(c, i).contains(";" + chosen[i] + ";")) return false;
+        if (favOnly && !favUrls.contains(c.url)) return false;
+        return q.isEmpty() || c.name.toLowerCase(Locale.ENGLISH).contains(q);
+    }
+
+    // Only offers choices that still have channels with the other filters
+    private void pickFilter(final int which) {
+        String q = query.toLowerCase(Locale.ENGLISH);
+        Map<String, Integer> counts = new HashMap<>();
+        for (M3u.Channel c : all) {
+            if (!matches(c, q, which)) continue;
+            for (String v : field(c, which).split(";")) {
+                if (v.isEmpty()) continue;
+                Integer n = counts.get(v);
+                counts.put(v, n == null ? 1 : n + 1);
+            }
+        }
+        final List<String> values = new ArrayList<>(counts.keySet());
+        Collections.sort(values, (a, b) -> {
             boolean ua = a.equals("Undefined"), ub = b.equals("Undefined");
-            if (ua != ub) return ua ? 1 : -1; // "Undefined" goes last
+            if (ua != ub) return ua ? 1 : -1;
             return collator.compare(a, b);
         });
-        groupAdapter.notifyDataSetChanged();
-        showChannels();
-        int at = groupNames.indexOf(selectedGroup());
-        if (at >= 0) groupList.setSelection(at);
+        String[] labels = new String[values.size() + 1];
+        labels[0] = "All";
+        for (int i = 0; i < values.size(); i++) labels[i + 1] = values.get(i) + "  (" + counts.get(values.get(i)) + ")";
+        new AlertDialog.Builder(this, AlertDialog.THEME_HOLO_DARK)
+                .setTitle(FILTERS[which])
+                .setSingleChoiceItems(labels, values.indexOf(chosen[which]) + 1, (d, i) -> {
+                    setFilter(which, i == 0 ? "" : values.get(i - 1));
+                    d.dismiss();
+                    refresh();
+                })
+                .show();
     }
 
-    private String selectedGroup() {
-        String g = prefs.getString("iptv_group" + tab, "");
-        if (groups.containsKey(g)) return g;
-        return groupNames.isEmpty() ? "" : groupNames.get(0);
+    private void askSearch() {
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setText(query);
+        input.setSelection(query.length());
+        input.setTextColor(Color.BLACK);
+        input.setBackgroundColor(Color.WHITE);
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        final AlertDialog dialog = new AlertDialog.Builder(this, AlertDialog.THEME_HOLO_DARK)
+                .setTitle("Search channels")
+                .setView(input)
+                .setPositiveButton("Search", (d, i) -> search(input))
+                .setNegativeButton("Cancel", null)
+                .create();
+        input.setOnEditorActionListener((v, action, event) -> {
+            search(input);
+            dialog.dismiss();
+            return true;
+        });
+        // Keep the box near the top so the on-screen keyboard does not cover it
+        dialog.getWindow().setGravity(Gravity.TOP);
+        dialog.show();
     }
 
-    private void showChannels() {
-        if (channelAdapter == null) return;
-        String q = search.getText().toString().trim().toLowerCase(Locale.ENGLISH);
+    private void search(EditText input) {
+        query = input.getText().toString().trim();
+        refresh();
+    }
+
+    private void refresh() {
+        updateButtons();
+        if (all == null) return;
+        String q = query.toLowerCase(Locale.ENGLISH);
         shown.clear();
-        if (tab == FAV) {
-            for (M3u.Channel c : favourites) if (matches(c, q)) shown.add(c);
-            Collections.sort(shown, byName());
-        } else if (!q.isEmpty()) {
-            Set<String> seen = new HashSet<>();
-            for (List<M3u.Channel> list : groups.values())
-                for (M3u.Channel c : list) if (matches(c, q) && seen.add(c.url)) shown.add(c);
-            Collections.sort(shown, byName());
-        } else {
-            List<M3u.Channel> list = groups.get(selectedGroup());
-            if (list != null) shown.addAll(list); // already sorted
-        }
+        for (M3u.Channel c : all) if (matches(c, q, -1)) shown.add(c); // "all" is already A to Z
         channelAdapter.notifyDataSetChanged();
+        channelList.setSelection(0);
+        status.setText(shown.size() + " channels     OK play    RIGHT favourite    LEFT/BACK filters    CH+/- jump");
         restorePosition();
-        if (tab == FAV && favourites.isEmpty()) status.setText("No favourites yet. Hold OK on a channel to add it.");
-        else status.setText((q.isEmpty() && tab != FAV ? selectedGroup() + "  -  " : "") + shown.size()
-                + " channels      OK play    Hold OK favourite");
     }
 
     // After watching, come back to the same channel in the list
     private void restorePosition() {
-        if (!restore || playingIndex >= playing.size()) return;
+        if (!restore) return;
+        restore = false;
+        if (playingIndex >= playing.size()) return;
         String url = playing.get(playingIndex).url;
         for (int i = 0; i < shown.size(); i++) {
             if (shown.get(i).url.equals(url)) {
-                restore = false;
                 final int at = i;
                 channelList.post(() -> {
                     channelList.requestFocus();
@@ -317,14 +353,6 @@ public class IptvActivity extends Activity {
         }
     }
 
-    private boolean matches(M3u.Channel c, String q) {
-        return q.isEmpty() || c.name.toLowerCase(Locale.ENGLISH).contains(q);
-    }
-
-    private Comparator<M3u.Channel> byName() {
-        return (a, b) -> collator.compare(a.name, b.name);
-    }
-
     private void play(int pos) {
         playing = new ArrayList<>(shown);
         playingIndex = pos;
@@ -332,9 +360,43 @@ public class IptvActivity extends Activity {
         finish();
     }
 
-    // ===================== Download (cached for one day) =====================
+    // ===================== Download and join the three lists =====================
 
-    private Map<String, List<M3u.Channel>> load(String name) throws Exception {
+    private void loadAll() {
+        loading = true;
+        status.setText("Loading channels (first time can take a few minutes)...");
+        new Thread(() -> {
+            try {
+                Map<String, M3u.Channel> map = new LinkedHashMap<>();
+                for (int i = 0; i < FILES.length; i++) {
+                    final int step = i + 1;
+                    handler.post(() -> status.setText("Loading channel list " + step + " of 3..."));
+                    addList(map, i);
+                }
+                final List<M3u.Channel> result = new ArrayList<>(map.values());
+                for (M3u.Channel c : result) {
+                    if (c.country.isEmpty()) c.country = ";Undefined;";
+                    if (c.language.isEmpty()) c.language = ";Undefined;";
+                    if (c.genre.isEmpty()) c.genre = ";Undefined;";
+                }
+                Collections.sort(result, (a, b) -> collator.compare(a.name, b.name));
+                handler.post(() -> {
+                    all = result;
+                    allTime = System.currentTimeMillis();
+                    loading = false;
+                    refresh();
+                });
+            } catch (Exception e) {
+                handler.post(() -> {
+                    loading = false;
+                    status.setText("Could not load channels. Press OK on a filter to retry. " + e);
+                });
+            }
+        }).start();
+    }
+
+    private void addList(Map<String, M3u.Channel> map, int kind) throws Exception {
+        String name = FILES[kind];
         File file = new File(getCacheDir(), name);
         if (!file.exists() || System.currentTimeMillis() - file.lastModified() > CACHE_MS) {
             try {
@@ -347,22 +409,27 @@ public class IptvActivity extends Activity {
                 }
             }
         }
-        Map<String, List<M3u.Channel>> map = new HashMap<>();
+        List<M3u.Channel> list;
         try (BufferedReader in = new BufferedReader(new InputStreamReader(new FileInputStream(file), "UTF-8"))) {
-            for (M3u.Channel c : M3u.parse(in)) {
-                for (String g : (c.group.isEmpty() ? "Undefined" : c.group).split(";")) {
-                    List<M3u.Channel> list = map.get(g);
-                    if (list == null) map.put(g, list = new ArrayList<>());
-                    list.add(c);
-                }
-            }
+            list = M3u.parse(in);
         }
-        if (map.isEmpty()) {
+        if (list.isEmpty()) {
             file.delete();
             throw new Exception("empty playlist");
         }
-        for (List<M3u.Channel> list : map.values()) Collections.sort(list, byName());
-        return map;
+        for (M3u.Channel found : list) {
+            M3u.Channel c = map.get(found.url);
+            if (c == null) map.put(found.url, c = found);
+            String tags = field(c, kind);
+            for (String g : (found.group.isEmpty() ? "Undefined" : found.group).split(";")) {
+                if (tags.isEmpty()) tags = ";";
+                if (!tags.contains(";" + g + ";")) tags += g + ";";
+            }
+            tags = tags.intern(); // many channels share the same text
+            if (kind == 0) c.country = tags;
+            else if (kind == 1) c.language = tags;
+            else c.genre = tags;
+        }
     }
 
     private void download(String address, File target) throws Exception {
@@ -481,7 +548,10 @@ public class IptvActivity extends Activity {
         }
         prefs.edit().putString("iptv_fav", a.toString()).apply();
         Toast.makeText(this, removed ? "Removed from favourites" : "Added to favourites", Toast.LENGTH_SHORT).show();
-        if (tab == FAV) showChannels();
-        else channelAdapter.notifyDataSetChanged();
+        int at = channelList.getSelectedItemPosition();
+        if (favOnly) {
+            refresh();
+            channelList.setSelection(Math.max(0, Math.min(at, shown.size() - 1)));
+        } else channelAdapter.notifyDataSetChanged();
     }
 }
