@@ -26,6 +26,7 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
@@ -34,6 +35,10 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.text.Collator;
 import java.util.ArrayList;
@@ -45,6 +50,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocket;
 
 public class IptvActivity extends Activity {
     private static final String BASE = "https://iptv-org.github.io/iptv/";
@@ -331,8 +339,12 @@ public class IptvActivity extends Activity {
         if (!file.exists() || System.currentTimeMillis() - file.lastModified() > CACHE_MS) {
             try {
                 download(BASE + name, file);
-            } catch (Exception e) {
-                if (!file.exists()) throw e; // otherwise use the old copy
+            } catch (Exception first) {
+                try {
+                    downloadIpv4(BASE + name, file); // some networks have broken IPv6
+                } catch (Exception e) {
+                    if (!file.exists()) throw e; // otherwise use the old copy
+                }
             }
         }
         Map<String, List<M3u.Channel>> map = new HashMap<>();
@@ -372,6 +384,65 @@ public class IptvActivity extends Activity {
             conn.disconnect();
         }
         if (!part.renameTo(target)) throw new Exception("cannot save playlist");
+    }
+
+    // Same download, but connecting only to the server's IPv4 addresses
+    private void downloadIpv4(String address, File target) throws Exception {
+        URL url = new URL(address);
+        String host = url.getHost();
+        Socket plain = null;
+        Exception last = new Exception("no IPv4 address for " + host);
+        for (InetAddress ip : InetAddress.getAllByName(host)) {
+            if (!(ip instanceof Inet4Address)) continue;
+            Socket s = new Socket();
+            try {
+                s.connect(new InetSocketAddress(ip, 443), 15000);
+                plain = s;
+                break;
+            } catch (Exception e) {
+                last = e;
+                s.close();
+            }
+        }
+        if (plain == null) throw last;
+        plain.setSoTimeout(30000);
+
+        File part = File.createTempFile("m3u", ".part", getCacheDir());
+        try (SSLSocket tls = (SSLSocket) OldTvTls.create().createSocket(plain, host, 443, true)) {
+            tls.startHandshake();
+            if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, tls.getSession()))
+                throw new Exception("wrong certificate");
+            tls.getOutputStream().write(("GET " + url.getFile() + " HTTP/1.0\r\nHost: " + host
+                    + "\r\nConnection: close\r\n\r\n").getBytes("US-ASCII"));
+            InputStream in = new BufferedInputStream(tls.getInputStream());
+            String status = headerLine(in), line;
+            if (!status.contains(" 200")) throw new Exception(status);
+            long expected = -1, got = 0;
+            while (!(line = headerLine(in)).isEmpty()) {
+                if (line.toLowerCase(Locale.US).startsWith("content-length:"))
+                    expected = Long.parseLong(line.substring(15).trim());
+            }
+            try (OutputStream out = new FileOutputStream(part)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    got += n;
+                }
+            }
+            if (expected >= 0 && got != expected) throw new Exception("download incomplete");
+            if (!part.renameTo(target)) throw new Exception("cannot save playlist");
+        } finally {
+            part.delete(); // does nothing after a successful rename
+            plain.close();
+        }
+    }
+
+    private static String headerLine(InputStream in) throws Exception {
+        StringBuilder b = new StringBuilder();
+        int c;
+        while ((c = in.read()) != -1 && c != '\n') if (c != '\r') b.append((char) c);
+        return b.toString();
     }
 
     // ===================== Favourites =====================
