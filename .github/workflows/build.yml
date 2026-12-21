@@ -1,5 +1,7 @@
 name: Build Android 4.4.4 TV APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,3 +22,8 @@ jobs:
         with:
           name: TV-Player-Android-4.4.4
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish download
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk --title "TV Cast Player build ${{ github.run_number }}" --notes "Latest APK" --latest
