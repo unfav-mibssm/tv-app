@@ -8,13 +8,19 @@ android {
         applicationId "com.mibsam.tvplayer"
         minSdk 19
         targetSdk 33
-        versionCode 1
-        versionName "1.0"
+        versionCode 203
+        versionName "2.3"   // <-- change this for each new version (also change versionCode, e.g. 204)
         ndk { abiFilters "armeabi-v7a", "x86" }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
+    }
+    // File name of the APK: "TV Cast Player_v2.3.apk"
+    applicationVariants.all { variant ->
+        variant.outputs.all {
+            outputFileName = "TV Cast Player_v${variant.versionName}.apk"
+        }
     }
 }
 dependencies {
